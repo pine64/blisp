@@ -5,6 +5,9 @@
 #include <string.h>
 
 #ifdef __APPLE__
+#ifdef _WIN32
+#include <windows.h>
+#endif
 // Ugh. This stuff is just so messy without C++17 or Qt...
 // These are not thread safe, but it doesn't place the responsibility
 // to free an allocated buffer on the caller.nn
