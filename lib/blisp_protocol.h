@@ -10,6 +10,7 @@
 enum blisp_command {
   BLISP_CMD_CLK_SET = 0x22,
   BLISP_CMD_FLASH_ERASE = 0x30,
+  BLISP_CMD_FLASH_WRITE = 0x31,
   BLISP_CMD_FLASH_READ = 0x32,
   BLISP_CMD_FLASH_READ_JEDECID = 0x36,
   BLISP_CMD_FLASH_SET_PARA = 0x3B,
@@ -19,6 +20,14 @@ enum blisp_command {
   BLISP_CMD_XIP_READ_FINISH = 0x61,
 };
 
+// ISP payloads use little-endian words at potentially unaligned offsets.
+static inline void blisp_store_u32_le(uint8_t* destination, uint32_t value) {
+  destination[0] = (uint8_t)(value & 0xFF);
+  destination[1] = (uint8_t)((value >> 8) & 0xFF);
+  destination[2] = (uint8_t)((value >> 16) & 0xFF);
+  destination[3] = (uint8_t)((value >> 24) & 0xFF);
+}
+
 blisp_return_t blisp_send_command(struct blisp_device* device,
                                   uint8_t command,
                                   void* payload,
@@ -26,15 +35,22 @@ blisp_return_t blisp_send_command(struct blisp_device* device,
                                   bool add_checksum);
 
 /**
- * Receives one response, waiting up to device->serial_timeout for its status.
+ * Wait up to `device->serial_timeout` ms for a status. Return BLISP_OK for
+ * an ACK or, if `expect_payload` is set, the byte count in `device->rx_buffer`.
  *
- * Returns BLISP_OK, or with `expect_payload` the payload length in bytes, with
- * the payload stored at the start of device->rx_buffer. Errors:
- *  - BLISP_ERR_PENDING: the chip is still busy, call again for the result
- *  - BLISP_ERR_CHIP_ERR: the chip's error code is in device->error_code
- *  - BLISP_ERR_NO_RESPONSE: no recognisable status arrived in time
+ * BLISP_ERR_PENDING means read another status without resending the command.
+ * BLISP_ERR_CHIP_ERR leaves the target error code in `device->error_code`.
+ * BLISP_ERR_NO_RESPONSE indicates a missing or unrecognised status.
+ * BLISP_ERR_INVALID_RESPONSE indicates a truncated or oversized reply.
  */
-blisp_return_t blisp_receive_response(struct blisp_device* device,
-                                      bool expect_payload);
+int blisp_receive_response(struct blisp_device* device,
+                            bool expect_payload);
+
+/**
+ * Override the status timeout for this response only, in milliseconds.
+ */
+int blisp_receive_response_timeout(struct blisp_device* device,
+                                    bool expect_payload,
+                                    uint32_t timeout_ms);
 
 #endif  // BLISP_PROTOCOL_H

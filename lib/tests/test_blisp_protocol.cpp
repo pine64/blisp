@@ -16,11 +16,43 @@ TEST_F(BlispProtocol, ReceivesPayload) {
   EXPECT_TRUE(port.rx.empty());
 }
 
+TEST_F(BlispProtocol, ReceivesLargestPayload) {
+  port.queue(ok_response(Bytes(sizeof(device.rx_buffer), 0xA5)));
+  EXPECT_EQ(blisp_receive_response(&device, true),
+            static_cast<int>(sizeof(device.rx_buffer)));
+}
+
+TEST_F(BlispProtocol, RejectsPayloadLargerThanBuffer) {
+  port.queue(ok_response(Bytes(sizeof(device.rx_buffer) + 1, 0xA5)));
+  EXPECT_EQ(blisp_receive_response(&device, true), BLISP_ERR_INVALID_RESPONSE);
+}
+
+TEST_F(BlispProtocol, RejectsTruncatedPayload) {
+  Bytes response = ok_response({1, 2, 3});
+  response.pop_back();
+  port.queue(response);
+  EXPECT_EQ(blisp_receive_response(&device, true), BLISP_ERR_INVALID_RESPONSE);
+}
+
+TEST_F(BlispProtocol, RejectsMissingPayloadLength) {
+  port.queue({'O', 'K', 1});
+  EXPECT_EQ(blisp_receive_response(&device, true), BLISP_ERR_INVALID_RESPONSE);
+}
+
 TEST_F(BlispProtocol, ReportsSilenceAndChipErrors) {
   EXPECT_EQ(blisp_receive_response(&device, false), BLISP_ERR_NO_RESPONSE);
   port.queue(fail_response(0x0103));
   EXPECT_EQ(blisp_receive_response(&device, false), BLISP_ERR_CHIP_ERR);
   EXPECT_EQ(device.error_code, 0x0103);
+}
+
+TEST_F(BlispProtocol, PayloadTimeoutCoversWireTimeAtLowBaudRate) {
+  constexpr uint32_t kSize = 4096;
+  device.current_baud_rate = 9600;
+  port.queue(ok_response(Bytes(kSize, 0)));
+  ASSERT_EQ(blisp_receive_response(&device, true), static_cast<int>(kSize));
+  // 10 bits per byte at 9600 baud
+  EXPECT_GT(port.read_timeouts_ms.back(), kSize * 10 * 1000 / 9600);
 }
 
 TEST_F(BlispProtocol, EraseWaitsWhilePending) {
@@ -30,4 +62,28 @@ TEST_F(BlispProtocol, EraseWaitsWhilePending) {
   EXPECT_EQ(port.commands[0].id, BLISP_CMD_FLASH_ERASE);
   EXPECT_EQ(read_u32(port.commands[0].payload, 0), 0x1000u);
   EXPECT_EQ(read_u32(port.commands[0].payload, 4), 0x1FFFu);
+}
+
+TEST_F(BlispProtocol, ResetAcceptsDisconnectButReportsChipErrors) {
+  EXPECT_EQ(blisp_device_reset(&device), BLISP_OK);
+  port.queue(fail_response(0x0103));
+  EXPECT_EQ(blisp_device_reset(&device), BLISP_ERR_CHIP_ERR);
+  EXPECT_EQ(device.error_code, 0x0103);
+}
+
+TEST_F(BlispProtocol, BoundsWriteFramesBeforeCopying) {
+  Bytes data(sizeof(device.tx_buffer) - 8, 0xa5);
+  EXPECT_EQ(blisp_device_flash_write(&device, 0, data.data(), data.size() + 1),
+            BLISP_ERR_INVALID_COMMAND);
+  EXPECT_EQ(blisp_device_flash_write(&device, 0, data.data(), UINT32_MAX),
+            BLISP_ERR_INVALID_COMMAND);
+  EXPECT_EQ(blisp_send_command(&device, 0x31, data.data(), UINT16_MAX, true),
+            BLISP_ERR_INVALID_COMMAND);
+  EXPECT_TRUE(port.commands.empty());
+  port.queue(ok_response());
+  ASSERT_EQ(blisp_device_flash_write(&device, 0x1234, data.data(), data.size()),
+            BLISP_OK);
+  const auto& frame = port.commands.back();
+  EXPECT_EQ(read_u32(frame.payload, 0), 0x1234u);
+  EXPECT_EQ(Bytes(frame.payload.begin() + 4, frame.payload.end()), data);
 }
