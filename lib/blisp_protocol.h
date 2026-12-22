@@ -53,4 +53,9 @@ int blisp_receive_response_timeout(struct blisp_device* device,
                                     bool expect_payload,
                                     uint32_t timeout_ms);
 
+/**
+ * Drain stale input until the port is idle or the byte limit is reached.
+ */
+void blisp_discard_input(struct blisp_device* device);
+
 #endif  // BLISP_PROTOCOL_H

@@ -28,6 +28,11 @@
 // 8N1 framing: start bit, 8 data bits and stop bit.
 #define UART_BITS_PER_BYTE 10
 
+// Stop draining after this many milliseconds without input.
+#define INPUT_QUIET_MS 50
+// Bound the drain if application logs keep arriving.
+#define DISCARD_MAX_BYTES (64 * 1024)
+
 // Boot info offsets exclude the status and length fields.
 #define BOOT_INFO_SW_USAGE_0_OFFSET 8
 #define BOOT_INFO_CHIP_ID_OFFSET 12
@@ -210,6 +215,20 @@ static int receive_payload(struct blisp_device* device) {
     return BLISP_ERR_INVALID_RESPONSE;
   }
   return length;
+}
+
+void blisp_discard_input(struct blisp_device* device) {
+  struct sp_port* serial_port = device->serial_port;
+  uint32_t discarded_size = 0;
+  while (discarded_size < DISCARD_MAX_BYTES) {
+    // A short USB read does not imply the end of a response.
+    int ret = sp_blocking_read_next(serial_port, device->rx_buffer,
+                                    sizeof(device->rx_buffer), INPUT_QUIET_MS);
+    if (ret <= 0) {
+      return;
+    }
+    discarded_size += (uint32_t)ret;
+  }
 }
 
 int blisp_receive_response(struct blisp_device* device,
