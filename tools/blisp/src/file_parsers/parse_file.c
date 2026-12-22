@@ -43,9 +43,6 @@ int parse_firmware_file(const char* file_path_on_disk,
   if (parsed_results->payload_address >= flash_map_address) {
     parsed_results->payload_address -= flash_map_address;
   }
-  // If the firmware starts at "0" we need to pre-pend a boot sector later on
-
-  parsed_results->needs_boot_struct = parsed_results->payload_address == 0;
 
   return res;
 }
