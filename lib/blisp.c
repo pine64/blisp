@@ -12,6 +12,7 @@
 #endif
 
 #include <blisp_struct.h>
+#include "blisp_protocol.h"
 
 #define DEBUG
 
