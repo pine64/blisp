@@ -75,6 +75,17 @@ blisp_return_t blisp_device_flash_write(struct blisp_device* device,
                                         uint8_t* payload,
                                         uint32_t payload_size);
 
+/**
+ * Read one flash packet at byte offset `start_address` into `buffer`.
+ * On success, advance by `*bytes_read`, not `buffer_size`: both blisp and
+ * the loader may limit the transfer.
+ */
+blisp_return_t blisp_device_flash_read(struct blisp_device* device,
+                                       uint32_t start_address,
+                                       uint8_t* buffer,
+                                       uint32_t buffer_size,
+                                       uint32_t* bytes_read);
+
 #define BLISP_SHA256_SIZE 32
 /**
  * Request the XIP SHA-256 digest of `length` bytes at flash offset
