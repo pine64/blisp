@@ -6,8 +6,9 @@
 #include <blisp.h>
 #include <argtable3.h>
 
+#define DEFAULT_BAUDRATE BLISP_DEFAULT_BAUDRATE
+
 // https://gcc.gnu.org/onlinedocs/cpp/Stringizing.html
-#define DEFAULT_BAUDRATE 460800
 #define STR(x) #x
 #define XSTR(x) STR(x)
 

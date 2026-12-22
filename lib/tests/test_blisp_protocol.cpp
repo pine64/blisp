@@ -120,6 +120,16 @@ TEST_F(BlispProtocol, AcceptsVersionOnlyBootInfoFromOtherChips) {
   EXPECT_EQ(info.sw_usage_0, 0u);
 }
 
+TEST_F(BlispProtocol, ZeroBaudUsesNominalRateOnlyForNativeUsb) {
+  EXPECT_EQ(blisp_device_open(&device, "uart", 0), BLISP_ERR_INVALID_COMMAND);
+  ASSERT_EQ(blisp_device_open(&device, "usb-isp", 0), BLISP_OK);
+  EXPECT_EQ(device.current_baud_rate, BLISP_DEFAULT_BAUDRATE);
+  blisp_device_close(&device);
+  ASSERT_EQ(blisp_device_open(&device, "uart", 1000000), BLISP_OK);
+  EXPECT_EQ(device.current_baud_rate, 1000000u);
+  blisp_device_close(&device);
+}
+
 TEST_F(BlispProtocol, ResetAcceptsDisconnectButReportsChipErrors) {
   EXPECT_EQ(blisp_device_reset(&device), BLISP_OK);
   port.queue(fail_response(0x0103));

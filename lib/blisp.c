@@ -6,11 +6,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifdef __linux__
-#include <linux/serial.h>
-#include <sys/ioctl.h>
-#endif
-
 #include <blisp_struct.h>
 #include "blisp_protocol.h"
 
@@ -52,6 +47,7 @@ blisp_return_t blisp_device_init(struct blisp_device* device,
                                  struct blisp_chip* chip) {
   device->chip = chip;
   device->is_usb = false;
+  device->current_baud_rate = BLISP_DEFAULT_BAUDRATE;
   fill_crcs(&bl808_header);
 
   if (device->chip->type == BLISP_CHIP_BL808) {
@@ -89,11 +85,12 @@ blisp_return_t blisp_device_open(struct blisp_device* device,
       struct sp_port* port = port_list[i];
 
       int vid, pid;
-      sp_get_port_usb_vid_pid(port, &vid, &pid);
-      if (vid == 0xFFFF && pid == 0xFFFF) {
+      if (sp_get_port_usb_vid_pid(port, &vid, &pid) == SP_OK &&
+          vid == 0xFFFF && pid == 0xFFFF) {
         ret = sp_get_port_by_name(sp_get_port_name(port), &serial_port);
         if (ret != SP_OK) {
           blisp_dlog("Couldn't open device, err: %d", ret);
+          sp_free_port_list(port_list);
           return BLISP_ERR_CANT_OPEN_DEVICE;
         }
         break;
@@ -105,35 +102,32 @@ blisp_return_t blisp_device_open(struct blisp_device* device,
     }
   }
 
+  int vid, pid;
+  device->is_usb = sp_get_port_usb_vid_pid(serial_port, &vid, &pid) == SP_OK &&
+                   vid == 0xFFFF && pid == 0xFFFF;
+  if (baudrate == 0 && !device->is_usb) {
+    blisp_dlog("UART requires a positive baud rate");
+    sp_free_port(serial_port);
+    return BLISP_ERR_INVALID_COMMAND;
+  }
+  // POSIX B0 can hang up a port. USB ISP still needs a nominal rate for sync.
+  device->current_baud_rate = baudrate == 0 ? BLISP_DEFAULT_BAUDRATE : baudrate;
   ret = sp_open(serial_port, SP_MODE_READ_WRITE);
   if (ret != SP_OK) {
     blisp_dlog("SP open failed: %d", ret);
+    sp_free_port(serial_port);
     return BLISP_ERR_CANT_OPEN_DEVICE;
   }
-  // TODO: Handle errors in following functions, although, none of them *should*
-  // fail
-  sp_set_bits(serial_port, 8);
-  sp_set_parity(serial_port, SP_PARITY_NONE);
-  sp_set_stopbits(serial_port, 1);
-  sp_set_flowcontrol(serial_port, SP_FLOWCONTROL_NONE);
-
-  int vid, pid;
-  sp_get_port_usb_vid_pid(serial_port, &vid, &pid);
-  device->is_usb = pid == 0xFFFF;
-  device->current_baud_rate = baudrate;
-
-#if 0
-    int fd;
-    sp_get_port_handle(serial_port, &fd);
-    struct serial_struct serial;
-    ioctl(fd, TIOCGSERIAL, &serial);
-//    serial.flags &= ~(ASYNC_LOW_LATENCY);
-    serial.flags |= ASYNC_LOW_LATENCY;
-    ioctl(fd, TIOCSSERIAL, &serial);
-#endif
-  ret = sp_set_baudrate(serial_port, device->current_baud_rate);
-  if (ret != SP_OK) {
-    blisp_dlog("Set baud rate failed: %d... Also hello MacOS user :)", ret);
+  if ((ret = sp_set_bits(serial_port, 8)) != SP_OK ||
+      (ret = sp_set_parity(serial_port, SP_PARITY_NONE)) != SP_OK ||
+      (ret = sp_set_stopbits(serial_port, 1)) != SP_OK ||
+      (ret = sp_set_flowcontrol(serial_port, SP_FLOWCONTROL_NONE)) != SP_OK ||
+      (ret = sp_set_baudrate(serial_port, device->current_baud_rate)) !=
+          SP_OK) {
+    blisp_dlog("Failed to configure %s at %u baud, ret: %d",
+               sp_get_port_name(serial_port), device->current_baud_rate, ret);
+    sp_close(serial_port);
+    sp_free_port(serial_port);
     return BLISP_ERR_API_ERROR;
   }
   device->serial_port = serial_port;
@@ -567,7 +561,11 @@ blisp_return_t blisp_device_reset(struct blisp_device* device) {
 
 void blisp_device_close(struct blisp_device* device) {
   struct sp_port* serial_port = device->serial_port;
-  sp_close(serial_port);
+  if (sp_close(serial_port) != SP_OK) {
+    blisp_dlog("Failed to close serial port");
+  }
+  sp_free_port(serial_port);
+  device->serial_port = NULL;
 }
 
 blisp_return_t bl808_load_clock_para(struct blisp_device* device,

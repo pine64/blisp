@@ -33,6 +33,8 @@ struct blisp_boot_info {
 };
 
 blisp_return_t blisp_device_init(struct blisp_device* device, struct blisp_chip* chip);
+#define BLISP_DEFAULT_BAUDRATE 460800
+// A baud rate of zero selects the default on native USB ISP only.
 blisp_return_t blisp_device_open(struct blisp_device* device, const char* port_name,
                                  uint32_t baudrate);
 blisp_return_t blisp_device_handshake(struct blisp_device* device, bool in_ef_loader);

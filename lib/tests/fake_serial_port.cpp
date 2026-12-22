@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "fake_serial_port.h"
 #include <algorithm>
+#include <cstring>
 
 extern "C" {
 #include <libserialport.h>
@@ -107,11 +108,21 @@ enum sp_return sp_close(struct sp_port*) {
   return SP_OK;
 }
 
-// open_fake_device takes the place of blisp_device_open, so finding and
-// configuring ports is unsupported.
-enum sp_return sp_get_port_by_name(const char*, struct sp_port**) {
-  return SP_ERR_SUPP;
+static FakeSerialPort usb_port;
+static FakeSerialPort uart_port;
+
+enum sp_return sp_get_port_by_name(const char* name, struct sp_port** port) {
+  if (std::strcmp(name, "usb-isp") == 0) {
+    *port = reinterpret_cast<struct sp_port*>(&usb_port);
+  } else if (std::strcmp(name, "uart") == 0) {
+    *port = reinterpret_cast<struct sp_port*>(&uart_port);
+  } else {
+    return SP_ERR_SUPP;
+  }
+  return SP_OK;
 }
+
+void sp_free_port(struct sp_port*) {}
 
 enum sp_return sp_list_ports(struct sp_port***) {
   return SP_ERR_SUPP;
@@ -123,31 +134,37 @@ char* sp_get_port_name(const struct sp_port*) {
   return nullptr;
 }
 
-enum sp_return sp_get_port_usb_vid_pid(const struct sp_port*, int*, int*) {
-  return SP_ERR_SUPP;
+enum sp_return sp_get_port_usb_vid_pid(const struct sp_port* port,
+                                        int* vid,
+                                        int* pid) {
+  if (port != reinterpret_cast<const struct sp_port*>(&usb_port)) {
+    return SP_ERR_SUPP;
+  }
+  *vid = *pid = 0xFFFF;
+  return SP_OK;
 }
 
 enum sp_return sp_open(struct sp_port*, enum sp_mode) {
-  return SP_ERR_SUPP;
+  return SP_OK;
 }
 
 enum sp_return sp_set_bits(struct sp_port*, int) {
-  return SP_ERR_SUPP;
+  return SP_OK;
 }
 
 enum sp_return sp_set_parity(struct sp_port*, enum sp_parity) {
-  return SP_ERR_SUPP;
+  return SP_OK;
 }
 
 enum sp_return sp_set_stopbits(struct sp_port*, int) {
-  return SP_ERR_SUPP;
+  return SP_OK;
 }
 
 enum sp_return sp_set_flowcontrol(struct sp_port*, enum sp_flowcontrol) {
-  return SP_ERR_SUPP;
+  return SP_OK;
 }
 
-enum sp_return sp_set_baudrate(struct sp_port*, int) {
-  return SP_ERR_SUPP;
+enum sp_return sp_set_baudrate(struct sp_port*, int baud) {
+  return baud > 0 ? SP_OK : SP_ERR_ARG;
 }
 }
