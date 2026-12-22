@@ -1,48 +1,74 @@
-#include <stdio.h>
-#include <stdlib.h>
+#include <errno.h>
+#include <stdint.h>
+#include <string.h>
 #include "parse_file.h"
-// Returns file size _or_ negative on error
-ssize_t get_file_contents(const char* file_path_on_disk,
-                          uint8_t** file_contents) {
-  size_t read_count;
-  size_t file_size = 0;
-  size_t read_total = 0;
 
-  FILE* f;
-
+ssize_t get_file_contents_bounded(const char* path,
+                                  uint8_t** file_contents,
+                                  size_t max_bytes) {
   if (file_contents == NULL) {
-    return -99;
+    return PARSED_ERROR_CANT_OPEN_FILE;
+  }
+  *file_contents = NULL;
+  if (path == NULL || *path == '\0') {
+    fprintf(stderr, "Missing input file path.\n");
+    return PARSED_ERROR_CANT_OPEN_FILE;
   }
 
-  f = fopen(file_path_on_disk, "rb");
-  if (f <= 0) {
-    fprintf(stderr, "Could not open file %s for reading\n", file_path_on_disk);
-    return -1;
+  FILE* file = fopen(path, "rb");
+  if (file == NULL) {
+    fprintf(stderr, "Cannot open \"%s\": %s\n", path, strerror(errno));
+    return PARSED_ERROR_CANT_OPEN_FILE;
   }
 
-  fseek(f, 0, SEEK_END);
-  file_size = ftell(f);
-  fseek(f, 0, SEEK_SET);
-  *file_contents = calloc(file_size, sizeof(uint8_t));
+  ssize_t result = PARSED_ERROR_CANT_OPEN_FILE;
+  uint8_t* buffer = NULL;
+  long length;
+  if (fseek(file, 0, SEEK_END) != 0 || (length = ftell(file)) < 0 ||
+      fseek(file, 0, SEEK_SET) != 0) {
+    fprintf(stderr, "Cannot determine size of \"%s\": %s\n", path,
+            strerror(errno));
+    goto done;
+  }
+  // The returned byte count must also fit the signed result type.
+  if (max_bytes > SIZE_MAX / 2) {
+    max_bytes = SIZE_MAX / 2;
+  }
+  if ((uintmax_t)length > max_bytes) {
+    fprintf(stderr, "File \"%s\" is %ld bytes; maximum is %zu bytes.\n", path,
+            length, max_bytes);
+    result = PARSED_ERROR_TOO_BIG;
+    goto done;
+  }
+  if (length > 0) {
+    buffer = malloc((size_t)length);
+    if (buffer == NULL) {
+      fprintf(stderr, "Cannot allocate %ld bytes for \"%s\".\n", length, path);
+      result = PARSED_ERROR_OUT_OF_MEMORY;
+      goto done;
+    }
+    size_t count = fread(buffer, 1, (size_t)length, file);
+    if (count != (size_t)length) {
+      fprintf(stderr, "Read %zu of %ld bytes from \"%s\": %s\n", count, length,
+              path, ferror(file) ? strerror(errno) : "unexpected end of file");
+      goto done;
+    }
+  }
+  result = (ssize_t)length;
 
-  while (read_total < file_size) {
-    size_t to_read = file_size - read_total;
-    /* read() limit on Linux, slightly below MAX_INT on Windows */
-    if (to_read > 0x7ffff000)
-      to_read = 0x7ffff000;
-    read_count = fread((*file_contents) + read_total, 1, to_read, f);
-    if (read_count == 0)
-      break;
-    // If error and not end of file, break
-    if (read_count == -1 && !feof(f))
-      break;
-    read_total += read_count;
+done:
+  if (fclose(file) != 0) {
+    fprintf(stderr, "Cannot close \"%s\": %s\n", path, strerror(errno));
+    result = PARSED_ERROR_CANT_OPEN_FILE;
   }
-  if (read_total != file_size) {
-    fprintf(stderr, "Could only read %lld of %lld bytes from %s",
-            (long long)read_total, (long long)file_size, file_path_on_disk);
-    return -1;
+  if (result < 0) {
+    free(buffer);
+  } else {
+    *file_contents = buffer;
   }
-  fclose(f);
-  return (ssize_t)file_size;
+  return result;
+}
+
+ssize_t get_file_contents(const char* path, uint8_t** file_contents) {
+  return get_file_contents_bounded(path, file_contents, SIZE_MAX);
 }

@@ -15,6 +15,9 @@ struct blisp_chip blisp_chip_bl808 = {
     .default_xtal = "-", // XXX: bfl software marks this as "Auto (0x07)"
     .handshake_byte_multiplier = 0.006f,
     .load_eflash_loader = NULL,
+    // BL808_FLASH_XIP_BASE in Bouffalo SDK
+    // drivers/lhal/config/bl808/bl808_memorymap.h
+    .flash_map_address = 0x58000000,
     .xip_sha256_available = true,
 };
 

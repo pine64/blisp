@@ -25,6 +25,7 @@ function(add_blisp_cli_test name)
     gtest_discover_tests(${name})
 endfunction()
 
+add_blisp_cli_test(parse_file ${FILE_PARSER_SOURCES})
 
 # argtable3 is only available when the CLI is built
 if(BLISP_BUILD_CLI)

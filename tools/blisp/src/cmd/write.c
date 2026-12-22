@@ -202,7 +202,8 @@ blisp_return_t blisp_flash_firmware(void) {
 
   parsed_firmware_file_t parsed_file;
   memset(&parsed_file, 0, sizeof(parsed_file));
-  if (parse_firmware_file(binary_to_write->filename[0], &parsed_file) < 0) {
+  if (parse_firmware_file(binary_to_write->filename[0],
+                          device.chip->flash_map_address, &parsed_file) < 0) {
     // `parse_firmware_file` doesn't return `blisp_return_t`
     // so we default to the generic error.
     ret = BLISP_ERR_UNKNOWN;

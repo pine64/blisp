@@ -12,7 +12,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-// Parse the dfu file and returns 0 if ok, or -ve on error parsing
+// Returns 0 and an owned payload on success, or a negative parser error.
 int dfu_file_parse(const char* file_path_on_disk,
                    uint8_t** payload,
                    size_t* payload_length,
