@@ -76,6 +76,20 @@ TEST_F(BlispProtocol, EraseWaitsWhilePending) {
   EXPECT_EQ(read_u32(port.commands[0].payload, 4), 0x1FFFu);
 }
 
+TEST_F(BlispProtocol, WriteStopsWhenTheInputFileIsShort) {
+  port.on_command = [](const SentCommand&) { return ok_response(); };
+  FILE* file = tmpfile();
+  ASSERT_NE(file, nullptr);
+  ASSERT_EQ(fwrite("abcd", 1, 4, file), 4u);
+  rewind(file);
+  struct blisp_easy_transport transport =
+      blisp_easy_transport_new_from_file(file);
+  EXPECT_EQ(blisp_easy_flash_write(&device, &transport, 0, 5, nullptr),
+            BLISP_EASY_ERR_TRANSPORT_ERROR);
+  EXPECT_TRUE(port.commands.empty());
+  fclose(file);
+}
+
 TEST_F(BlispProtocol, WaitsForClockSwitch) {
   using Clock = std::chrono::steady_clock;
   Clock::time_point acknowledged;
