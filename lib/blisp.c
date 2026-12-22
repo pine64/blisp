@@ -25,6 +25,9 @@
 // Above the 200 s worst case chip erase of a Winbond W25Q128FW.
 #define BL808_CHIP_ERASE_TIMEOUT_MS (250 * 1000)
 
+// Allow the PLL to settle. Flash Cube User Guide §5 shows a similar delay.
+#define BL808_CLOCK_SETTLE_MS 120
+
 // USB and host scheduling margin in addition to UART transfer time.
 #define PAYLOAD_LATENCY_MS 100
 // 8N1 framing: start bit, 8 data bits and stop bit.
@@ -579,13 +582,14 @@ blisp_return_t bl808_load_clock_para(struct blisp_device* device,
   memcpy(&payload[4], &baudrate, 4);
   memcpy(&payload[8], &bl808_header.clk_cfg, sizeof(struct bl808_boot_clk_cfg_t));
 
-  blisp_return_t ret = blisp_send_command(device, 0x22, payload,
+  blisp_return_t ret = blisp_send_command(device, BLISP_CMD_CLK_SET, payload,
     bl808_load_clock_para_payload_size, true);
   if (ret < 0)
     return ret;
   ret = blisp_receive_response(device, false);
   if (ret < 0)
     return ret;
+  sleep_ms(BL808_CLOCK_SETTLE_MS);
 
   return BLISP_OK;
 }

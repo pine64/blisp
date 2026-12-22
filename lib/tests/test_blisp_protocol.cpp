@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include <gtest/gtest.h>
+#include <chrono>
 #include "fake_serial_port.h"
 
 class BlispProtocol : public ::testing::Test {
@@ -73,6 +74,18 @@ TEST_F(BlispProtocol, EraseWaitsWhilePending) {
   EXPECT_EQ(port.commands[0].id, BLISP_CMD_FLASH_ERASE);
   EXPECT_EQ(read_u32(port.commands[0].payload, 0), 0x1000u);
   EXPECT_EQ(read_u32(port.commands[0].payload, 4), 0x1FFFu);
+}
+
+TEST_F(BlispProtocol, WaitsForClockSwitch) {
+  using Clock = std::chrono::steady_clock;
+  Clock::time_point acknowledged;
+  port.on_command = [&acknowledged](const SentCommand&) {
+    acknowledged = Clock::now();
+    return ok_response();
+  };
+  ASSERT_EQ(bl808_load_clock_para(&device, true, device.current_baud_rate),
+            BLISP_OK);
+  EXPECT_GE(Clock::now() - acknowledged, std::chrono::milliseconds(50));
 }
 
 // Flash Cube User Guide §5, BL616 boot info. The BL616 uses bits 19:14
