@@ -38,6 +38,7 @@ add_library(libblisp_static STATIC $<TARGET_OBJECTS:libblisp_obj>)
 
 set(BLISP_PUBLIC_HEADERS
     include/blisp.h
+    include/error_codes.h
     include/blisp_easy.h
     include/blisp_chip.h
     include/blisp_struct.h
@@ -45,15 +46,15 @@ set(BLISP_PUBLIC_HEADERS
 
 set_target_properties(libblisp PROPERTIES
         PUBLIC_HEADER "${BLISP_PUBLIC_HEADERS}"
-        VERSION 0.0.5
-        SOVERSION 1
+        VERSION 2.0.0
+        SOVERSION 2
         LIBRARY_OUTPUT_DIRECTORY "shared"
         OUTPUT_NAME "blisp")
 
 set_target_properties(libblisp_static PROPERTIES
         PUBLIC_HEADER "${BLISP_PUBLIC_HEADERS}"
-        VERSION 0.0.5
-        SOVERSION 1
+        VERSION 2.0.0
+        SOVERSION 2
         ARCHIVE_OUTPUT_DIRECTORY "static"
         OUTPUT_NAME "blisp")
 

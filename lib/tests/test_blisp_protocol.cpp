@@ -75,6 +75,38 @@ TEST_F(BlispProtocol, EraseWaitsWhilePending) {
   EXPECT_EQ(read_u32(port.commands[0].payload, 4), 0x1FFFu);
 }
 
+// Flash Cube User Guide §5, BL616 boot info. The BL616 uses bits 19:14
+// for sf_pin_cfg; BL808 uses 18:14.
+static const Bytes kBootInfo = {0x01, 0x00, 0x16, 0x06, 0x00, 0x00, 0x01, 0x00,
+                                0x27, 0x92, 0x80, 0x01, 0x5e, 0x64, 0xde, 0x05,
+                                0xb9, 0x18, 0x19, 0x00, 0x0f, 0x75, 0x80, 0x10};
+
+TEST_F(BlispProtocol, ParsesBootInfo) {
+  port.queue(ok_response(kBootInfo));
+  struct blisp_boot_info info;
+  ASSERT_EQ(blisp_device_get_boot_info(&device, &info), BLISP_OK);
+  EXPECT_EQ(info.boot_rom_version[0], 0x01);
+  EXPECT_EQ(info.chip_id[0], 0x5e);
+  EXPECT_EQ(info.chip_id[5], 0x18);
+  EXPECT_EQ((info.sw_usage_0 >> 14) & 0x3F, 0x02u);
+}
+
+TEST_F(BlispProtocol, RejectsShortBl808BootInfo) {
+  port.queue(ok_response({1, 0, 0, 0}));
+  struct blisp_boot_info info;
+  EXPECT_EQ(blisp_device_get_boot_info(&device, &info),
+            BLISP_ERR_INVALID_RESPONSE);
+}
+
+TEST_F(BlispProtocol, AcceptsVersionOnlyBootInfoFromOtherChips) {
+  device = open_fake_device(port, blisp_chip_bl70x);
+  port.queue(ok_response({0xFF, 0xFF, 0xFF, 0xFF}));
+  struct blisp_boot_info info;
+  ASSERT_EQ(blisp_device_get_boot_info(&device, &info), BLISP_OK);
+  EXPECT_EQ(info.boot_rom_version[3], 0xFF);
+  EXPECT_EQ(info.sw_usage_0, 0u);
+}
+
 TEST_F(BlispProtocol, ResetAcceptsDisconnectButReportsChipErrors) {
   EXPECT_EQ(blisp_device_reset(&device), BLISP_OK);
   port.queue(fail_response(0x0103));

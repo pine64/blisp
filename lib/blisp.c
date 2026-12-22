@@ -30,6 +30,13 @@
 // 8N1 framing: start bit, 8 data bits and stop bit.
 #define UART_BITS_PER_BYTE 10
 
+// Boot info offsets exclude the status and length fields.
+#define BOOT_INFO_SW_USAGE_0_OFFSET 8
+#define BOOT_INFO_CHIP_ID_OFFSET 12
+#define BOOT_INFO_CHIP_ID_SIZE 6
+#define BOOT_INFO_BL70X_CHIP_ID_OFFSET 16
+#define BOOT_INFO_BL70X_CHIP_ID_SIZE 8
+
 static void drain(struct sp_port* port) {
 #if defined(__APPLE__) || defined(__FreeBSD__)
   sp_drain(port);
@@ -331,7 +338,7 @@ blisp_return_t blisp_device_handshake(struct blisp_device* device,
 
 blisp_return_t blisp_device_get_boot_info(struct blisp_device* device,
                                           struct blisp_boot_info* boot_info) {
-  blisp_return_t ret;
+  int ret;
 
   ret = blisp_send_command(device, 0x10, NULL, 0, false);
   if (ret < 0)
@@ -341,14 +348,34 @@ blisp_return_t blisp_device_get_boot_info(struct blisp_device* device,
   if (ret < 0)
     return ret;
 
-  // TODO: Endianess; this may break on big endian machines
-  memcpy(boot_info->boot_rom_version, &device->rx_buffer[0], 4);
-
-  if (device->chip->type == BLISP_CHIP_BL70X) {
-    memcpy(boot_info->chip_id, &device->rx_buffer[16], 8);
-  } else {
-    memcpy(boot_info->chip_id, &device->rx_buffer[12], 6);
+  bool is_bl70x = device->chip->type == BLISP_CHIP_BL70X;
+  size_t chip_id_offset =
+      is_bl70x ? BOOT_INFO_BL70X_CHIP_ID_OFFSET : BOOT_INFO_CHIP_ID_OFFSET;
+  size_t chip_id_size =
+      is_bl70x ? BOOT_INFO_BL70X_CHIP_ID_SIZE : BOOT_INFO_CHIP_ID_SIZE;
+  size_t full_size = chip_id_offset + chip_id_size;
+  // Only BL808 setup requires the pin configuration from boot info.
+  size_t required_size = device->chip->type == BLISP_CHIP_BL808
+                             ? full_size
+                             : sizeof(boot_info->boot_rom_version);
+  if ((size_t)ret < required_size) {
+    blisp_dlog("Boot info of %d bytes is too short", ret);
+    return BLISP_ERR_INVALID_RESPONSE;
   }
+
+  memset(boot_info, 0, sizeof(*boot_info));
+  memcpy(boot_info->boot_rom_version, &device->rx_buffer[0],
+         sizeof(boot_info->boot_rom_version));
+  if ((size_t)ret < full_size) {
+    return BLISP_OK;
+  }
+  memcpy(boot_info->chip_id, &device->rx_buffer[chip_id_offset], chip_id_size);
+
+  const uint8_t* sw_usage_0 = &device->rx_buffer[BOOT_INFO_SW_USAGE_0_OFFSET];
+  boot_info->sw_usage_0 = (uint32_t)sw_usage_0[0] |
+                          (uint32_t)sw_usage_0[1] << 8 |
+                          (uint32_t)sw_usage_0[2] << 16 |
+                          (uint32_t)sw_usage_0[3] << 24;
 
   return BLISP_OK;
 }
