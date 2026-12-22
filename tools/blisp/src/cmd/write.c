@@ -209,6 +209,25 @@ static blisp_return_t write_generated_header(struct blisp_device* device,
   return ret;
 }
 
+static blisp_return_t verify_region(struct blisp_device* device,
+                                    const char* name,
+                                    const uint8_t* data,
+                                    const flash_region_t* region) {
+  printf("Verifying the %s...\n", name);
+  blisp_return_t ret =
+      blisp_easy_flash_verify(device, data, region->address, region->length);
+  if (ret == BLISP_ERR_VERIFY_FAILED) {
+    fprintf(stderr,
+            "Verification failed: the %" PRIu32
+            " bytes of flash at 0x%08" PRIx32 " differ from the %s.\n",
+            region->length, region->address, name);
+  } else if (ret != BLISP_OK) {
+    fprintf(stderr, "Failed to verify the %s at 0x%08" PRIx32 ", ret: %d\n",
+            name, region->address, ret);
+  }
+  return ret;
+}
+
 blisp_return_t blisp_flash_firmware(void) {
   struct blisp_device device;
   blisp_return_t ret = BLISP_OK;
@@ -316,6 +335,22 @@ blisp_return_t blisp_flash_firmware(void) {
     goto exit2;
   }
   printf("Program OK!\n");
+
+  if (device.chip->xip_sha256_available) {
+    if (layout.generated_header != BOOT_HEADER_NONE) {
+      ret = verify_region(&device, "boot header",
+                          (const uint8_t*)&generated_header, &layout.header);
+      if (ret != BLISP_OK) {
+        goto exit2;
+      }
+    }
+    ret = verify_region(&device, "firmware", parsed_file.payload,
+                        &layout.payload);
+    if (ret != BLISP_OK) {
+      goto exit2;
+    }
+    printf("Verification OK!\n");
+  }
 
   if (reset->count > 0) {
     printf("Resetting the chip.\n");

@@ -12,12 +12,14 @@
 extern "C" {
 #include "../cmd.h"
 #include "../common.h"
+#include "blisp_sha256.h"
 }
 
 static constexpr uint8_t kCmdReset = 0x21;
 static constexpr uint8_t kCmdFlashErase = 0x30;
 static constexpr uint8_t kCmdFlashWrite = 0x31;
 static constexpr uint8_t kCmdFlashWriteCheck = 0x3A;
+static constexpr uint8_t kCmdFlashXipReadSha = 0x3E;
 
 static constexpr uint32_t kSectorSize = 0x1000;
 static constexpr uint32_t kFlashSize = 0x40000;
@@ -73,6 +75,17 @@ class WriteCommand : public ::testing::Test {
     } else if (command.id == kCmdFlashWrite) {
       std::copy(command.payload.begin() + 4, command.payload.end(),
                 flash.begin() + read_u32(command.payload, 0));
+      if (corrupt_address < flash.size()) {
+        flash[corrupt_address] = kOldContents;
+      }
+    } else if (command.id == kCmdFlashXipReadSha) {
+      Bytes digest(BLISP_SHA256_SIZE);
+      struct blisp_sha256 sha;
+      blisp_sha256_init(&sha);
+      blisp_sha256_update(&sha, &flash[read_u32(command.payload, 0)],
+                          read_u32(command.payload, 4));
+      blisp_sha256_finish(&sha, digest.data());
+      return ok_response(digest);
     }
     return ok_response();
   }
@@ -119,6 +132,8 @@ class WriteCommand : public ::testing::Test {
 
   FakeSerialPort port;
   Bytes flash = Bytes(kFlashSize, kOldContents);
+  // Simulate a stuck byte after each write. SIZE_MAX disables the fault.
+  size_t corrupt_address = SIZE_MAX;
 };
 
 using Ranges = std::vector<std::pair<uint32_t, uint32_t>>;
@@ -157,6 +172,32 @@ TEST_F(WriteCommand, AddsHeaderToBl808Code) {
   EXPECT_EQ(flash_at(0x1000, code.size()), code);
   EXPECT_EQ(erased_ranges(), (Ranges{{0, 351}, {0x1000, 0x1000 + 4999}}));
   EXPECT_EQ(flash[0x3000], kOldContents);
+}
+
+TEST_F(WriteCommand, VerifiesBl808BeforeReset) {
+  TemporaryFile file(".bin", binary(Bytes(16, 0x5A)));
+  ASSERT_EQ(write("bl808", file.path()), BLISP_OK);
+  Bytes ids = command_ids();
+  auto last_write = std::find(ids.rbegin(), ids.rend(), kCmdFlashWrite);
+  auto last_sha = std::find(ids.rbegin(), ids.rend(), kCmdFlashXipReadSha);
+  EXPECT_LT(last_sha, last_write);
+  EXPECT_EQ(ids.back(), kCmdReset);
+}
+
+TEST_F(WriteCommand, FailsWithoutResetWhenBl808FirmwareDiffers) {
+  TemporaryFile file(".bin", binary(Bytes(16, 0x5A)));
+  corrupt_address = 0x1000 + 15;
+  EXPECT_EQ(write("bl808", file.path()), BLISP_ERR_VERIFY_FAILED);
+  Bytes ids = command_ids();
+  EXPECT_EQ(std::count(ids.begin(), ids.end(), kCmdReset), 0);
+}
+
+TEST_F(WriteCommand, FailsWithoutResetWhenBl808HeaderDiffers) {
+  TemporaryFile file(".bin", binary(Bytes(16, 0x5A)));
+  corrupt_address = 0;
+  EXPECT_EQ(write("bl808", file.path()), BLISP_ERR_VERIFY_FAILED);
+  Bytes ids = command_ids();
+  EXPECT_EQ(std::count(ids.begin(), ids.end(), kCmdReset), 0);
 }
 
 TEST_F(WriteCommand, RefusesOverlappingEraseSectors) {
