@@ -18,6 +18,7 @@ set(BLISP_CORE_SOURCES
         ${CMAKE_SOURCE_DIR}/lib/blisp_sha256.c
         ${CMAKE_SOURCE_DIR}/lib/blisp_util.c
         ${CMAKE_SOURCE_DIR}/lib/blisp_verify.c
+        ${CMAKE_SOURCE_DIR}/lib/chip/bl808_flash_table.c
         ${CMAKE_SOURCE_DIR}/lib/chip/blisp_chip_bl60x.c
         ${CMAKE_SOURCE_DIR}/lib/chip/blisp_chip_bl70x.c
         ${CMAKE_SOURCE_DIR}/lib/chip/blisp_chip_bl808.c)
@@ -46,7 +47,8 @@ set(BLISP_PUBLIC_HEADERS
     include/blisp_easy.h
     include/blisp_chip.h
     include/blisp_struct.h
-    include/blisp_util.h)
+    include/blisp_util.h
+    include/blisp_bl808_flash.h)
 
 set_target_properties(libblisp PROPERTIES
         PUBLIC_HEADER "${BLISP_PUBLIC_HEADERS}"
