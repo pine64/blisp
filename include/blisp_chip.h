@@ -21,6 +21,8 @@ struct blisp_chip {  // TODO: Move elsewhere?
   const char* default_xtal;  // TODO: Make this selectable
   int64_t (*load_eflash_loader)(uint8_t clk_type, uint8_t** firmware_buf_ptr);
   uint32_t tcm_address;
+  // Whether blisp uses XIP SHA-256 for this target.
+  bool xip_sha256_available;
 };
 
 extern struct blisp_chip blisp_chip_bl60x;

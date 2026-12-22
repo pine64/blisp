@@ -76,7 +76,19 @@ blisp_return_t blisp_device_flash_write(struct blisp_device* device,
                                         uint32_t payload_size);
 
 #define BLISP_SHA256_SIZE 32
+/**
+ * Request the XIP SHA-256 digest of `length` bytes at flash offset
+ * `start_address`. Returns BLISP_ERR_NOT_IMPLEMENTED if unsupported.
+ */
+blisp_return_t blisp_device_flash_xip_sha256(struct blisp_device* device,
+                                             uint32_t start_address,
+                                             uint32_t length,
+                                             uint8_t digest[BLISP_SHA256_SIZE]);
 
+/**
+ * Check the loader's write status since the last erase. BLISP_OK does not
+ * verify flash contents; use blisp_easy_flash_verify for that.
+ */
 blisp_return_t blisp_device_program_check(struct blisp_device* device);
 // Reset may interrupt the reply. A complete NACK returns BLISP_ERR_CHIP_ERR.
 blisp_return_t blisp_device_reset(struct blisp_device* device);
