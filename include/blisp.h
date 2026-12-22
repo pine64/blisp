@@ -75,6 +75,8 @@ blisp_return_t blisp_device_flash_write(struct blisp_device* device,
                                         uint8_t* payload,
                                         uint32_t payload_size);
 
+#define BLISP_SHA256_SIZE 32
+
 blisp_return_t blisp_device_program_check(struct blisp_device* device);
 // Reset may interrupt the reply. A complete NACK returns BLISP_ERR_CHIP_ERR.
 blisp_return_t blisp_device_reset(struct blisp_device* device);
