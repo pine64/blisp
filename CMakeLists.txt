@@ -145,5 +145,6 @@ if(COMPILE_TESTS)
 
     add_subdirectory(lib/tests)
     add_subdirectory(tools/blisp/src/file_parsers/dfu/tests)
+    add_subdirectory(tools/blisp/src/file_parsers/flash_config/tests)
     add_subdirectory(tools/blisp/src/file_parsers/hex/tests)
 endif(COMPILE_TESTS)
