@@ -12,6 +12,7 @@
 #include "blisp_struct.h"
 #include "blisp_util.h"
 #include "error_codes.h"
+#include "flash_config_file.h"
 #include "util.h"
 
 #define BYTES_PER_KIB 1024
@@ -67,7 +68,9 @@ blisp_return_t blisp_common_init_device(struct blisp_device* device,
 
 static blisp_return_t prepare_bl808_flash(
     struct blisp_device* device,
-    const struct blisp_boot_info* boot_info) {
+    const struct blisp_boot_info* boot_info,
+    const struct bl808_spi_flash_cfg_t* user_cfg,
+    bool allow_default) {
   printf("Setting clock parameters ...\n");
   blisp_return_t ret =
       bl808_load_clock_para(device, true, device->current_baud_rate);
@@ -93,17 +96,17 @@ static blisp_return_t prepare_bl808_flash(
   }
 
   printf("Setting flash parameters ...\n");
-  ret = bl808_flash_configure(device, &flash_info, NULL, false);
+  ret = bl808_flash_configure(device, &flash_info, user_cfg, allow_default);
   if (ret != BLISP_OK) {
     fprintf(stderr, "Failed to set flash parameters, ret: %d\n", ret);
+    if (ret == BLISP_ERR_FLASH_CONFIG && !user_cfg) {
+      fprintf(stderr, "Use --flash-config <file> or "
+                      "--allow-default-flash-config.\n");
+    }
   }
   return ret;
 }
 
-/**
- * Prepares chip to access flash
- * this means performing handshake, and loading eflash_loader if needed.
- */
 static blisp_return_t detect_loader_flash(struct blisp_device* device) {
   uint8_t id[BLISP_JEDEC_ID_SIZE];
   blisp_return_t ret = blisp_device_read_jedec_id(device, id);
@@ -114,8 +117,33 @@ static blisp_return_t detect_loader_flash(struct blisp_device* device) {
   return ret;
 }
 
-blisp_return_t blisp_common_prepare_flash(struct blisp_device* device) {
+blisp_return_t blisp_common_prepare_flash(struct blisp_device* device,
+                                          const char* flash_config_path,
+                                          bool allow_default) {
   blisp_return_t ret = 0;
+  struct bl808_spi_flash_cfg_t user_cfg;
+
+  if (allow_default &&
+      (flash_config_path || device->chip->type != BLISP_CHIP_BL808)) {
+    fprintf(stderr, "--allow-default-flash-config requires bl808 and cannot "
+                    "be combined with --flash-config.\n");
+    return BLISP_ERR_FLASH_CONFIG;
+  }
+  if (flash_config_path != NULL) {
+    if (device->chip->type != BLISP_CHIP_BL808) {
+      fprintf(stderr,
+              "Flash config file %s can't be used: flash config files are only "
+              "supported for the bl808, not for the %s.\n",
+              flash_config_path, device->chip->type_str);
+      return BLISP_ERR_INVALID_CHIP_TYPE;
+    }
+    ret = flash_config_file_parse(flash_config_path, &user_cfg);
+    if (ret != BLISP_OK) {
+      return ret;
+    }
+    printf("Using flash config file %s\n", flash_config_path);
+  }
+
   uint32_t previous_timeout;
   struct blisp_boot_info boot_info;
 
@@ -165,7 +193,9 @@ blisp_return_t blisp_common_prepare_flash(struct blisp_device* device) {
   }
 
   if (device->chip->type == BLISP_CHIP_BL808) {
-    ret = prepare_bl808_flash(device, &boot_info);
+    ret = prepare_bl808_flash(device, &boot_info,
+                              flash_config_path != NULL ? &user_cfg : NULL,
+                              allow_default);
     if (ret != BLISP_OK) {
       return ret;
     }

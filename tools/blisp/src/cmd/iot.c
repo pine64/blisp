@@ -4,18 +4,16 @@
 #include "../cmd.h"
 #include "../common.h"
 
-#define REG_EXTENDED 1
-#define REG_ICASE (REG_EXTENDED << 1)
-
-static struct arg_rex* cmd;
 static struct arg_file* single_download;
 static struct arg_int* single_download_location;
 static struct arg_str *port_name, *chip_type;  // TODO: Make this common
 static struct arg_int *baudrate;
 static struct arg_lit* reset;
 static struct arg_lit* chiperase;
+static struct arg_file* flash_config;
+static struct arg_lit* allow_default;
 static struct arg_end* end;
-static void* cmd_iot_argtable[9];
+static void* cmd_iot_argtable[11];
 static void cmd_iot_args_print_glossary();
 
 blisp_return_t blisp_single_download(void) {
@@ -32,7 +30,7 @@ blisp_return_t blisp_single_download(void) {
     }
   }
 
-  if (access(single_download->filename[0], R_OK) != 0) {
+  if (!chiperase->count && access(single_download->filename[0], R_OK) != 0) {
     // File not accessible, error out.
     fprintf(stderr, "Input firmware not found: %s\n", single_download->filename[0]);
     cmd_iot_args_print_glossary(); /* Print help to assist user */
@@ -44,7 +42,9 @@ blisp_return_t blisp_single_download(void) {
   if (ret != BLISP_OK) {
     return ret;
   }
-  ret = blisp_common_prepare_flash(&device);
+  ret = blisp_common_prepare_flash(
+      &device, flash_config->count == 1 ? flash_config->filename[0] : NULL,
+      allow_default->count != 0);
   if (ret != BLISP_OK) {
     // TODO: user-friendly error messages
     fprintf(stderr, "Failed to initialize device, ret: %d\n", ret);
@@ -126,8 +126,8 @@ exit1:
 blisp_return_t cmd_iot_args_init(void) {
   size_t index = 0;
 
-  cmd_iot_argtable[index++] = cmd =
-      arg_rex1(NULL, NULL, "iot", NULL, REG_ICASE, NULL);
+  cmd_iot_argtable[index++] =
+      arg_rex1(NULL, NULL, "^iot$", "iot", ARG_REX_ICASE, NULL);
   cmd_iot_argtable[index++] = chip_type =
       arg_str1("c", "chip", "<chip_type>", "Chip Type");
   cmd_iot_argtable[index++] = port_name =
@@ -144,6 +144,12 @@ blisp_return_t cmd_iot_args_init(void) {
       arg_file0("s", "single-down", "<file>", "Single download file");
   cmd_iot_argtable[index++] = single_download_location =
       arg_int0("l", "single-down-loc", NULL, "Single download offset");
+  cmd_iot_argtable[index++] = allow_default =
+      arg_lit0(NULL, "allow-default-flash-config",
+               "Allow fallback settings for unknown BL808 flash IDs");
+  cmd_iot_argtable[index++] = flash_config =
+      arg_file0(NULL, "flash-config", "<conf>",
+                "Bouffalo flash config file, overrides the detected flash");
   cmd_iot_argtable[index++] = end = arg_end(10);
 
   if (arg_nullcheck(cmd_iot_argtable) != 0) {
@@ -160,26 +166,28 @@ void cmd_iot_args_print_glossary(void) {
   arg_print_glossary(stdout, cmd_iot_argtable, "  %-25s %s\n");
 }
 
-blisp_return_t cmd_iot_parse_exec(int argc, char** argv) {
-  int errors = arg_parse(argc, argv, cmd_iot_argtable);
-  if (errors == 0) {
-    if (chiperase->count || (single_download->count == 1 && single_download_location->count == 1)) {
+static blisp_return_t cmd_iot_parse_exec(int argc, char** argv) {
+  if (arg_parse(argc, argv, cmd_iot_argtable) != 0) {
+    arg_print_errors(stderr, end, argv[0]);
+  } else {
+    const int required = chiperase->count ? 0 : 1;
+    if (single_download->count == required &&
+        single_download_location->count == required) {
       return blisp_single_download();
-    } else {
-      return BLISP_ERR_INVALID_COMMAND;
     }
-  } else if (cmd->count == 1) {
-    cmd_iot_args_print_glossary();
-    return BLISP_OK;
+    fprintf(stderr,
+            "Specify either --chiperase or both --single-down and "
+            "--single-down-loc.\n");
   }
+  cmd_iot_args_print_glossary();
   return BLISP_ERR_INVALID_COMMAND;
 }
 
-void cmd_iot_args_print_syntax(void) {
+static void cmd_iot_args_print_syntax(void) {
   arg_print_syntax(stdout, cmd_iot_argtable, "\n");
 }
 
-void cmd_iot_free(void) {
+static void cmd_iot_free(void) {
   arg_freetable(cmd_iot_argtable,
                 sizeof(cmd_iot_argtable) / sizeof(cmd_iot_argtable[0]));
 }

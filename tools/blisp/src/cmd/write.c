@@ -11,16 +11,14 @@
 #include "../util.h"
 #include "parse_file.h"
 
-#define REG_EXTENDED 1
-#define REG_ICASE (REG_EXTENDED << 1)
-
-static struct arg_rex* cmd;
 static struct arg_file* binary_to_write;
 static struct arg_str *port_name, *chip_type;
 static struct arg_int *baudrate;
 static struct arg_lit* reset;
+static struct arg_file* flash_config;
+static struct arg_lit* allow_default;
 static struct arg_end* end;
-static void* cmd_write_argtable[7];
+static void* cmd_write_argtable[9];
 static void cmd_write_args_print_glossary();
 
 void fill_up_boot_header(struct bfl_boot_header* boot_header) {
@@ -194,7 +192,9 @@ blisp_return_t blisp_flash_firmware(void) {
     return ret;
   }
 
-  ret = blisp_common_prepare_flash(&device);
+  ret = blisp_common_prepare_flash(
+      &device, flash_config->count == 1 ? flash_config->filename[0] : NULL,
+      allow_default->count != 0);
   if (ret != BLISP_OK) {
     // TODO: Error handling
     goto exit1;
@@ -278,9 +278,12 @@ blisp_return_t blisp_flash_firmware(void) {
   printf("Program OK!\n");
 
   if (reset->count > 0) {
-    blisp_device_reset(&device);
     printf("Resetting the chip.\n");
-    // TODO: It seems that GPIO peripheral is not reset after resetting the chip
+    ret = blisp_device_reset(&device);
+    if (ret != BLISP_OK) {
+      fprintf(stderr, "Failed to reset chip, ret: %d\n", ret);
+      goto exit2;
+    }
   }
 
   printf("Flash complete!\n");
@@ -297,8 +300,8 @@ exit1:
 blisp_return_t cmd_write_args_init(void) {
   size_t index = 0;
 
-  cmd_write_argtable[index++] = cmd =
-      arg_rex1(NULL, NULL, "write", NULL, REG_ICASE, NULL);
+  cmd_write_argtable[index++] =
+      arg_rex1(NULL, NULL, "^write$", "write", ARG_REX_ICASE, NULL);
   cmd_write_argtable[index++] = chip_type =
       arg_str1("c", "chip", "<chip_type>", "Chip Type");
   cmd_write_argtable[index++] = port_name =
@@ -306,11 +309,18 @@ blisp_return_t cmd_write_args_init(void) {
                "Name/Path to the Serial Port (empty for search)");
   cmd_write_argtable[index++] = baudrate =
       arg_int0("b", "baudrate", "<baud rate>",
-               "Serial baud rate (default: " XSTR(DEFAULT_BAUDRATE) ")");
+               "Serial baud rate (default: " XSTR(DEFAULT_BAUDRATE)
+               "; 0 selects default on native USB ISP)");
   cmd_write_argtable[index++] = reset =
       arg_lit0(NULL, "reset", "Reset chip after write");
   cmd_write_argtable[index++] = binary_to_write =
       arg_file1(NULL, NULL, "<input>", "Binary to write");
+  cmd_write_argtable[index++] = allow_default =
+      arg_lit0(NULL, "allow-default-flash-config",
+               "Allow fallback settings for unknown BL808 flash IDs");
+  cmd_write_argtable[index++] = flash_config =
+      arg_file0(NULL, "flash-config", "<conf>",
+                "Bouffalo flash config file, overrides the detected flash");
   cmd_write_argtable[index++] = end = arg_end(10);
 
   if (arg_nullcheck(cmd_write_argtable) != 0) {
@@ -330,12 +340,10 @@ void cmd_write_args_print_glossary(void) {
 blisp_return_t cmd_write_parse_exec(int argc, char** argv) {
   int errors = arg_parse(argc, argv, cmd_write_argtable);
   if (errors == 0) {
-    return blisp_flash_firmware();  // TODO: Error code?
-
-  } else if (cmd->count == 1) {
-    cmd_write_args_print_glossary();
-    return BLISP_OK;
+    return blisp_flash_firmware();
   }
+  arg_print_errors(stderr, end, "blisp write");
+  cmd_write_args_print_glossary();
   return BLISP_ERR_INVALID_COMMAND;
 }
 
