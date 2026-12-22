@@ -61,6 +61,13 @@ blisp_return_t blisp_device_write_memory(struct blisp_device* device,
                                          bool wait_for_res);
 blisp_return_t blisp_device_check_image(struct blisp_device* device);
 blisp_return_t blisp_device_run_image(struct blisp_device* device);
+#define BLISP_JEDEC_ID_SIZE 3
+// Read the JEDEC ID and update the address limit for known capacity codes.
+// A blank ID returns BLISP_ERR_DEVICE_NOT_FOUND.
+blisp_return_t blisp_device_read_jedec_id(
+    struct blisp_device* device,
+    uint8_t jedec_id[BLISP_JEDEC_ID_SIZE]);
+
 // Reject empty ranges and addresses outside the flash before starting I/O.
 blisp_return_t blisp_check_flash_range(const struct blisp_device* device,
                                        uint32_t address,
@@ -107,6 +114,5 @@ void blisp_device_close(struct blisp_device* device);
 
 blisp_return_t bl808_load_clock_para(struct blisp_device* device,
                                      bool irq_en, uint32_t baudrate);
-blisp_return_t bl808_load_flash_para(struct blisp_device* device);
 
 #endif

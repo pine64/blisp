@@ -7,10 +7,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "blisp_bl808_flash.h"
 #include "blisp_easy.h"
+#include "blisp_struct.h"
 #include "blisp_util.h"
 #include "error_codes.h"
 #include "util.h"
+
+#define BYTES_PER_KIB 1024
 
 void blisp_common_progress_callback(uint32_t current_value,
                                     uint32_t max_value) {
@@ -61,21 +65,61 @@ blisp_return_t blisp_common_init_device(struct blisp_device* device,
   return BLISP_OK;
 }
 
+static blisp_return_t prepare_bl808_flash(
+    struct blisp_device* device,
+    const struct blisp_boot_info* boot_info) {
+  printf("Setting clock parameters ...\n");
+  blisp_return_t ret =
+      bl808_load_clock_para(device, true, device->current_baud_rate);
+  if (ret != BLISP_OK) {
+    fprintf(stderr, "Failed to set clock parameters, ret: %d\n", ret);
+    return ret;
+  }
+
+  printf("Detecting flash ...\n");
+  struct bl808_flash_info flash_info;
+  ret = bl808_flash_detect(device, boot_info->sw_usage_0, &flash_info);
+  if (ret != BLISP_OK) {
+    fprintf(stderr, "Failed to detect the flash, ret: %d\n", ret);
+    return ret;
+  }
+  printf("Flash pin setting: 0x%02X, JEDEC ID: %02x%02x%02x, capacity: ",
+         flash_info.pin_cfg, flash_info.jedec_id[0], flash_info.jedec_id[1],
+         flash_info.jedec_id[2]);
+  if (flash_info.capacity != 0) {
+    printf("%" PRIu32 " KiB\n", flash_info.capacity / BYTES_PER_KIB);
+  } else {
+    printf("unknown\n");
+  }
+
+  printf("Setting flash parameters ...\n");
+  ret = bl808_flash_configure(device, &flash_info, NULL, false);
+  if (ret != BLISP_OK) {
+    fprintf(stderr, "Failed to set flash parameters, ret: %d\n", ret);
+  }
+  return ret;
+}
+
 /**
  * Prepares chip to access flash
  * this means performing handshake, and loading eflash_loader if needed.
  */
+static blisp_return_t detect_loader_flash(struct blisp_device* device) {
+  uint8_t id[BLISP_JEDEC_ID_SIZE];
+  blisp_return_t ret = blisp_device_read_jedec_id(device, id);
+  if (ret != BLISP_OK) {
+    fprintf(stderr, "Cannot identify %s flash, ret: %d\n",
+            device->chip->type_str, ret);
+  }
+  return ret;
+}
+
 blisp_return_t blisp_common_prepare_flash(struct blisp_device* device) {
   blisp_return_t ret = 0;
   uint32_t previous_timeout;
   struct blisp_boot_info boot_info;
 
-  // We may already be in communication with the chip from a previous
-  // invocation of this command. In that case, it will not respond to our
-  // handshake. We detect this by trying to send a command to it, using a
-  // (relatively) short timeout.
-  //
-  // NOTE: This appears to be how BouffaloLab software does it as well.
+  // An active loader expects a command, not another sync sequence.
   previous_timeout = device->serial_timeout;
   device->serial_timeout = 500;
   printf("Testing if we can skip the handshake...\n");
@@ -101,8 +145,6 @@ blisp_return_t blisp_common_prepare_flash(struct blisp_device* device) {
     }
   }
 
-  // TODO: Do we want this to print in big endian to match the output
-  //       of Bouffalo's software?
   if (device->chip->type == BLISP_CHIP_BL70X) {
     printf(
         "BootROM version %d.%d.%d.%d, ChipID: "
@@ -123,16 +165,8 @@ blisp_return_t blisp_common_prepare_flash(struct blisp_device* device) {
   }
 
   if (device->chip->type == BLISP_CHIP_BL808) {
-    printf("Setting clock parameters ...\n");
-    ret = bl808_load_clock_para(device, true, device->current_baud_rate);
+    ret = prepare_bl808_flash(device, &boot_info);
     if (ret != BLISP_OK) {
-      fprintf(stderr, "Failed to set clock parameters, ret: %d\n", ret);
-      return ret;
-    }
-    printf("Setting flash parameters ...\n");
-    ret = bl808_load_flash_para(device);
-    if (ret != BLISP_OK) {
-      fprintf(stderr, "Failed to set flash parameters, ret: %d\n", ret);
       return ret;
     }
   }
@@ -146,7 +180,7 @@ blisp_return_t blisp_common_prepare_flash(struct blisp_device* device) {
       boot_info.boot_rom_version[2] == 255 &&
       boot_info.boot_rom_version[3] == 255) {
     printf("Device already in eflash_loader.\n");
-    return BLISP_OK;
+    return detect_loader_flash(device);
   }
 
   uint8_t* eflash_loader_buffer = NULL;
@@ -189,6 +223,7 @@ blisp_return_t blisp_common_prepare_flash(struct blisp_device* device) {
     goto exit1;
   }
   printf("Handshake with eflash_loader successful.\n");
+  ret = detect_loader_flash(device);
 exit1:
   if (eflash_loader_buffer != NULL)
     free(eflash_loader_buffer);

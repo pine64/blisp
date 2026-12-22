@@ -18,6 +18,7 @@ set(BLISP_CORE_SOURCES
         ${CMAKE_SOURCE_DIR}/lib/blisp_sha256.c
         ${CMAKE_SOURCE_DIR}/lib/blisp_util.c
         ${CMAKE_SOURCE_DIR}/lib/blisp_verify.c
+        ${CMAKE_SOURCE_DIR}/lib/chip/bl808_flash.c
         ${CMAKE_SOURCE_DIR}/lib/chip/bl808_flash_table.c
         ${CMAKE_SOURCE_DIR}/lib/chip/blisp_chip_bl60x.c
         ${CMAKE_SOURCE_DIR}/lib/chip/blisp_chip_bl70x.c
