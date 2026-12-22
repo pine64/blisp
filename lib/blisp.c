@@ -16,6 +16,15 @@
 
 #define DEBUG
 
+#define DEFAULT_RESPONSE_TIMEOUT_MS 1000
+// host_rx_timeout in Bouffalo SDK chips/bl808/eflash_loader/eflash_loader_cfg.conf
+#define BL808_RESPONSE_TIMEOUT_MS 2000
+// The BL808 sends nothing until an erase completes, so the whole erase has to
+// fit in one timeout. erase_time_out in the same eflash_loader_cfg.conf.
+#define BL808_ERASE_TIMEOUT_MS (100 * 1000)
+// Above the 200 s worst case chip erase of a Winbond W25Q128FW.
+#define BL808_CHIP_ERASE_TIMEOUT_MS (250 * 1000)
+
 // USB and host scheduling margin in addition to UART transfer time.
 #define PAYLOAD_LATENCY_MS 100
 // 8N1 framing: start bit, 8 data bits and stop bit.
@@ -36,12 +45,9 @@ blisp_return_t blisp_device_init(struct blisp_device* device,
   fill_crcs(&bl808_header);
 
   if (device->chip->type == BLISP_CHIP_BL808) {
-    // TODO: For some reason the BL808 does not send pending ('PD') responses
-    //       during long (i.e. erase) operations, so we must disable response
-    //       timeouts. Further investigation is necessary.
-    device->serial_timeout = 0;
+    device->serial_timeout = BL808_RESPONSE_TIMEOUT_MS;
   } else {
-    device->serial_timeout = 1000;
+    device->serial_timeout = DEFAULT_RESPONSE_TIMEOUT_MS;
   }
 
   return BLISP_OK;
@@ -453,6 +459,21 @@ blisp_return_t blisp_device_run_image(struct blisp_device* device) {
   return BLISP_OK;
 }
 
+// Each pending reply ('PD') restarts the timeout.
+// The BL808 ROM can stay silent for the entire erase instead, so doesnt issue
+// these commands.
+static blisp_return_t wait_for_erase(struct blisp_device* device,
+                                     uint32_t bl808_timeout_ms) {
+  uint32_t timeout_ms = device->chip->type == BLISP_CHIP_BL808
+                            ? bl808_timeout_ms
+                            : device->serial_timeout;
+  blisp_return_t ret;
+  do {
+    ret = blisp_receive_response_timeout(device, false, timeout_ms);
+  } while (ret == BLISP_ERR_PENDING);
+  return ret;
+}
+
 blisp_return_t blisp_device_flash_erase(struct blisp_device* device,
                                         uint32_t start_address,
                                         uint32_t end_address) {
@@ -460,25 +481,19 @@ blisp_return_t blisp_device_flash_erase(struct blisp_device* device,
   *(uint32_t*)(payload + 0) = start_address;
   *(uint32_t*)(payload + 4) = end_address;
 
-  blisp_return_t ret = blisp_send_command(device, 0x30, payload, 8, true);
+  blisp_return_t ret = blisp_send_command(
+      device, BLISP_CMD_FLASH_ERASE, payload, 8, true);
   if (ret != BLISP_OK)
     return ret;
-  do {
-    ret = blisp_receive_response(device, false);
-  } while (ret == BLISP_ERR_PENDING);
-
-  return ret;
+  return wait_for_erase(device, BL808_ERASE_TIMEOUT_MS);
 }
 
 blisp_return_t blisp_device_chip_erase(struct blisp_device* device) {
-  blisp_return_t ret = blisp_send_command(device, 0x3C, NULL, 0, true);
+  blisp_return_t ret = blisp_send_command(
+      device, BLISP_CMD_FLASH_CHIPERASE, NULL, 0, true);
   if (ret != BLISP_OK)
     return ret;
-  do {
-    ret = blisp_receive_response(device, false);
-  } while (ret == BLISP_ERR_PENDING);
-
-  return ret;
+  return wait_for_erase(device, BL808_CHIP_ERASE_TIMEOUT_MS);
 }
 
 blisp_return_t blisp_device_flash_write(struct blisp_device* device,

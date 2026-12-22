@@ -55,6 +55,17 @@ TEST_F(BlispProtocol, PayloadTimeoutCoversWireTimeAtLowBaudRate) {
   EXPECT_GT(port.read_timeouts_ms.back(), kSize * 10 * 1000 / 9600);
 }
 
+TEST_F(BlispProtocol, NoReadWaitsForever) {
+  port.on_command = [](const SentCommand&) { return ok_response(); };
+  ASSERT_EQ(blisp_device_flash_erase(&device, 0, 0xFFF), BLISP_OK);
+  ASSERT_EQ(blisp_device_chip_erase(&device), BLISP_OK);
+  ASSERT_EQ(blisp_device_program_check(&device), BLISP_OK);
+  // libserialport treats a timeout of 0 as no timeout
+  for (unsigned int timeout_ms : port.read_timeouts_ms) {
+    EXPECT_GT(timeout_ms, 0u);
+  }
+}
+
 TEST_F(BlispProtocol, EraseWaitsWhilePending) {
   port.queue({'P', 'D', 'P', 'D', 'O', 'K'});
   EXPECT_EQ(blisp_device_flash_erase(&device, 0x1000, 0x1FFF), BLISP_OK);
