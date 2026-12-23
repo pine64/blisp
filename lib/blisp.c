@@ -9,7 +9,12 @@
 #include <blisp_struct.h>
 #include "blisp_protocol.h"
 
+// BL808 ROM 1.0.8.8 stopped accepting commands after ~2 s idle at 1 Mbaud.
 #define RESPONSE_TIMEOUT_MS 1000
+#define BL808_COMMAND_IDLE_MS 2000
+#define BL808_COMMAND_IDLE_MARGIN_MS 300
+#define BL808_PROBE_TIMEOUT_MS 300
+#define BL808_RECOVER_MAX_ATTEMPTS 3
 // Flash Cube chips/bl808/eflash_loader/eflash_loader_cfg.conf: erase_time_out.
 #define BL808_ERASE_MAX_TIMEOUT_MS (100 * 1000)
 #define MIN_SECTOR_TIMEOUT_MS 1000
@@ -345,6 +350,48 @@ blisp_return_t blisp_device_handshake(struct blisp_device* device,
 
   blisp_dlog("Did not receive correct response from chip after 5 attempts.");
   return BLISP_ERR_NO_RESPONSE;
+}
+
+static blisp_return_t probe_bl808(struct blisp_device* device) {
+  struct blisp_boot_info info;
+  uint32_t previous_timeout = device->serial_timeout;
+  device->serial_timeout = BL808_PROBE_TIMEOUT_MS;
+  blisp_return_t ret = blisp_device_get_boot_info(device, &info);
+  device->serial_timeout = previous_timeout;
+  return ret;
+}
+
+blisp_return_t blisp_recover(struct blisp_device* device) {
+  blisp_discard_input(device);
+  if (device->chip->type != BLISP_CHIP_BL808) {
+    return BLISP_OK;
+  }
+
+  blisp_return_t ret = probe_bl808(device);
+  for (int attempt = 0; ret != BLISP_OK && attempt < BL808_RECOVER_MAX_ATTEMPTS;
+       ++attempt) {
+    // Let the ROM discard any incomplete command before sending sync bytes.
+    sleep_ms(BL808_COMMAND_IDLE_MS + BL808_COMMAND_IDLE_MARGIN_MS);
+    blisp_discard_input(device);
+    ret = blisp_device_handshake(device, true);
+    blisp_discard_input(device);
+    if (ret == BLISP_OK) {
+      ret = probe_bl808(device);
+    }
+  }
+  if (ret != BLISP_OK) {
+    blisp_dlog("BL808 recovery failed: boot info unavailable (%d)", ret);
+    return ret;
+  }
+  // A missing XIP acknowledgement leaves the controller state unknown.
+  ret = blisp_send_command(device, BLISP_CMD_XIP_READ_FINISH, NULL, 0, true);
+  if (ret == BLISP_OK) {
+    ret = blisp_receive_response(device, false);
+  }
+  if (ret != BLISP_OK) {
+    blisp_dlog("BL808 recovery failed: cannot exit XIP mode (%d)", ret);
+  }
+  return ret;
 }
 
 blisp_return_t blisp_device_get_boot_info(struct blisp_device* device,

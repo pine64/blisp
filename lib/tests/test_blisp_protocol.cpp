@@ -110,6 +110,53 @@ TEST_F(BlispProtocol, WaitsForClockSwitch) {
   EXPECT_GE(fake_time_ms - start_ms, 50u);
 }
 
+TEST_F(BlispProtocol, RecoverLeavesXipModeWithoutHandshake) {
+  port.on_command = [](const SentCommand& command) {
+    return command.id == BLISP_CMD_GET_BOOTINFO ? ok_response(Bytes(24, 0))
+                                                : ok_response();
+  };
+  port.on_handshake = [] {
+    ADD_FAILURE() << "Handshake while the BootROM expects a command";
+    return Bytes{};
+  };
+  port.queue({'K'});
+  EXPECT_EQ(blisp_recover(&device), BLISP_OK);
+  EXPECT_EQ(port.commands.back().id, BLISP_CMD_XIP_READ_FINISH);
+  EXPECT_TRUE(port.rx.empty());
+}
+
+TEST_F(BlispProtocol, RecoverRepeatsHandshakeOnceBootromExpectsIt) {
+  bool connected = false;
+  uint64_t start_ms = fake_time_ms;
+  port.on_command = [&connected](const SentCommand& command) -> Bytes {
+    if (!connected) {
+      return {};
+    }
+    return command.id == BLISP_CMD_GET_BOOTINFO ? ok_response(Bytes(24, 0))
+                                                : ok_response();
+  };
+  port.on_handshake = [&connected, start_ms] {
+    // Wait for the simulated BL808 command timeout before resync.
+    EXPECT_GE(fake_time_ms - start_ms, 2000u);
+    connected = true;
+    return ok_response();
+  };
+  EXPECT_EQ(blisp_recover(&device), BLISP_OK);
+  EXPECT_TRUE(connected);
+}
+
+TEST_F(BlispProtocol, RecoverReportsUnreachableChip) {
+  EXPECT_EQ(blisp_recover(&device), BLISP_ERR_NO_RESPONSE);
+}
+
+TEST_F(BlispProtocol, RecoverSendsNothingToOtherChips) {
+  device = open_fake_device(port, blisp_chip_bl70x);
+  port.queue({'K'});
+  EXPECT_EQ(blisp_recover(&device), BLISP_OK);
+  EXPECT_TRUE(port.rx.empty());
+  EXPECT_TRUE(port.commands.empty());
+}
+
 // Flash Cube User Guide §5, BL616 boot info. The BL616 uses bits 19:14
 // for sf_pin_cfg; BL808 uses 18:14.
 static const Bytes kBootInfo = {0x01, 0x00, 0x16, 0x06, 0x00, 0x00, 0x01, 0x00,
@@ -156,6 +203,35 @@ TEST_F(BlispProtocol, ResetAcceptsDisconnectButReportsChipErrors) {
   EXPECT_EQ(blisp_device_reset(&device), BLISP_OK);
   port.queue(fail_response(0x0103));
   EXPECT_EQ(blisp_device_reset(&device), BLISP_ERR_CHIP_ERR);
+  EXPECT_EQ(device.error_code, 0x0103);
+}
+
+TEST_F(BlispProtocol, ChecksBootInfoAfterLastHandshake) {
+  int probes = 0;
+  port.on_handshake = [] { return ok_response(); };
+  port.on_command = [&probes](const SentCommand& command) {
+    if (command.id == BLISP_CMD_GET_BOOTINFO) {
+      return ++probes == 4 ? ok_response(Bytes(24, 0)) : ok_response({1});
+    }
+    return ok_response();
+  };
+  EXPECT_EQ(blisp_recover(&device), BLISP_OK);
+  EXPECT_EQ(probes, 4);
+  EXPECT_EQ(port.commands.back().id, BLISP_CMD_XIP_READ_FINISH);
+}
+
+TEST_F(BlispProtocol, RejectsTruncatedRecoveryProbe) {
+  port.on_handshake = [] { return ok_response(); };
+  port.on_command = [](const SentCommand&) { return ok_response({1}); };
+  EXPECT_EQ(blisp_recover(&device), BLISP_ERR_INVALID_RESPONSE);
+}
+
+TEST_F(BlispProtocol, RequiresConfirmedXipExitForRecovery) {
+  port.on_command = [](const SentCommand& command) {
+    return command.id == BLISP_CMD_GET_BOOTINFO ? ok_response(Bytes(24, 0))
+                                                : fail_response(0x0103);
+  };
+  EXPECT_EQ(blisp_recover(&device), BLISP_ERR_CHIP_ERR);
   EXPECT_EQ(device.error_code, 0x0103);
 }
 

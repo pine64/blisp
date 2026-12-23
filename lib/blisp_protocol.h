@@ -66,4 +66,7 @@ int blisp_receive_response_timeout(struct blisp_device* device,
  */
 void blisp_discard_input(struct blisp_device* device);
 
+// Drain stale bytes and, on BL808, confirm command mode and XIP exit.
+blisp_return_t blisp_recover(struct blisp_device* device);
+
 #endif  // BLISP_PROTOCOL_H
