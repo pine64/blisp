@@ -60,6 +60,9 @@ class FlashRead : public ::testing::Test {
           command.id == BLISP_CMD_XIP_READ_FINISH) {
         return ok_response();
       }
+      if (command.id == BLISP_CMD_GET_BOOTINFO) {
+        return ok_response(Bytes(24, 0));
+      }
       uint32_t address = read_u32(command.payload, 0);
       uint32_t size = read_u32(command.payload, 4);
       if (command.id == BLISP_CMD_FLASH_XIP_READSHA) {

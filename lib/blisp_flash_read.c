@@ -120,7 +120,12 @@ static blisp_return_t read_verified_block(
     blisp_dlog("Attempt %d/%d to read %" PRIu32
                " bytes of flash at 0x%08" PRIX32 " failed, ret: %d",
                attempt, BLISP_BLOCK_MAX_ATTEMPTS, block_size, address, ret);
-    blisp_discard_input(device);
+    if (attempt < BLISP_BLOCK_MAX_ATTEMPTS) {
+      blisp_return_t recovery = blisp_recover(device);
+      if (recovery != BLISP_OK) {
+        return recovery;
+      }
+    }
   }
   return ret;
 }
