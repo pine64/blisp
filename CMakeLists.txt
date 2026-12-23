@@ -14,6 +14,7 @@ set(BLISP_CORE_SOURCES
         ${CMAKE_SOURCE_DIR}/lib/blisp.c
         ${CMAKE_SOURCE_DIR}/lib/blisp_easy.c
         ${CMAKE_SOURCE_DIR}/lib/blisp_flash_info.c
+        ${CMAKE_SOURCE_DIR}/lib/blisp_flash_program.c
         ${CMAKE_SOURCE_DIR}/lib/blisp_flash_read.c
         ${CMAKE_SOURCE_DIR}/lib/blisp_sha256.c
         ${CMAKE_SOURCE_DIR}/lib/blisp_util.c

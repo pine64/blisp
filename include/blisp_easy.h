@@ -52,6 +52,21 @@ int32_t blisp_easy_flash_write(struct blisp_device* device,
                                blisp_easy_progress_callback progress_callback);
 
 /**
+ * Erase all sectors intersecting the `data_size` bytes at `flash_location`,
+ * then program `data`. Partial sectors lose bytes outside the requested range.
+ *
+ * Targets with XIP SHA-256 verify each block and retry mismatched sectors up
+ * to four times with 4 KiB sectors and 256-byte pages. Other geometries get
+ * one verified pass. Without XIP SHA-256, BLISP_OK reflects write status only.
+ */
+blisp_return_t blisp_easy_flash_program(
+    struct blisp_device* device,
+    const uint8_t* data,
+    uint32_t flash_location,
+    uint32_t data_size,
+    blisp_easy_progress_callback progress_callback);
+
+/**
  * Copy `data_size` bytes from flash offset `flash_location` to `output`.
  * Retry failed blocks up to four times. If XIP SHA-256 is available, verify
  * each block before writing it. The read reply itself has no checksum.
