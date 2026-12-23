@@ -14,16 +14,16 @@ jobs:
   check-nix-flake:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: cachix/install-nix-action@v30
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
       - name: Check Nix Flake
         run: nix flake check --print-build-logs
 
   check-nix-build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: cachix/install-nix-action@v30
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
       - name: Build package
         run: nix build --print-build-logs
 
@@ -33,7 +33,7 @@ jobs:
       run:
         shell: cmd
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: "recursive"
       - name: Build blisp tool
@@ -41,7 +41,7 @@ jobs:
           cmake -S . -B build -DBLISP_BUILD_CLI=ON
           cmake --build build --config Release --parallel
       - name: Upload results
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: blisp-windows-x86_64
           path: |
@@ -51,7 +51,7 @@ jobs:
   build-macos:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: "recursive"
       - name: Build blisp tool
@@ -59,7 +59,7 @@ jobs:
           cmake -S . -B build -G Ninja -DBLISP_BUILD_CLI=ON -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel
       - name: Upload results
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: blisp-apple-universal
           path: |
@@ -69,7 +69,7 @@ jobs:
   build-linux:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: "recursive"
       - name: Build blisp tool
@@ -77,7 +77,7 @@ jobs:
           cmake -S . -B build -G Ninja -DBLISP_BUILD_CLI=ON -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel
       - name: Upload results
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: blisp-linux-x86_64
           path: |
@@ -104,7 +104,7 @@ jobs:
             deb_arch: riscv64
             loader: /lib/ld-linux-riscv64-lp64d.so.1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: recursive
       - name: Install cross-compiler
@@ -124,7 +124,7 @@ jobs:
           readelf -lW build/tools/blisp/blisp | grep -F "[Requesting program interpreter: ${{ matrix.loader }}]"
           cp build/tools/blisp/blisp blisp-linux-${{ matrix.arch }}
       - name: Upload results
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: blisp-linux-${{ matrix.arch }}
           path: blisp-linux-${{ matrix.arch }}
@@ -133,7 +133,7 @@ jobs:
   test-linux:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: "recursive"
       - name: Build blisp tool & unit tests
