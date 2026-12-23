@@ -75,6 +75,19 @@ TEST_F(BlispProtocol, EraseWaitsWhilePending) {
   EXPECT_EQ(read_u32(port.commands[0].payload, 4), 0x1FFFu);
 }
 
+TEST_F(BlispProtocol, EraseTimeoutFollowsSize) {
+  port.on_command = [](const SentCommand&) { return ok_response(); };
+  auto timeout_ms = [this](uint32_t start, uint32_t end) {
+    EXPECT_EQ(blisp_device_flash_erase(&device, start, end), BLISP_OK);
+    return port.read_timeouts_ms.back();
+  };
+  // A two-byte range can cross a sector boundary.
+  EXPECT_GT(timeout_ms(0x1FFF, 0x2000), timeout_ms(0x2000, 0x2FFF));
+  EXPECT_GT(timeout_ms(0x1FFF, 0x2000), 900u);
+  EXPECT_LT(timeout_ms(0, 0xFFFF), 30000u);
+  EXPECT_EQ(timeout_ms(0, 0xFFFFFFFF), 100000u);
+}
+
 TEST_F(BlispProtocol, WriteStopsWhenTheInputFileIsShort) {
   port.on_command = [](const SentCommand&) { return ok_response(); };
   FILE* file = tmpfile();

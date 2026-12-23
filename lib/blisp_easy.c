@@ -340,6 +340,9 @@ int32_t blisp_easy_flash_write(struct blisp_device* device,
                                uint32_t flash_location,
                                uint32_t data_size,
                                blisp_easy_progress_callback progress_callback) {
+  if (blisp_check_flash_range(device, flash_location, data_size)) {
+    return BLISP_ERR_INVALID_COMMAND;
+  }
   int32_t ret;
 #if defined(__APPLE__) || defined(__FreeBSD__)
   const uint16_t buffer_max_size = 372 * 1;
