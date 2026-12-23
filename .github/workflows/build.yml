@@ -36,13 +36,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: "recursive"
-      - uses: lukka/get-cmake@latest
       - name: Build blisp tool
         run: |
-          mkdir build
-          cd build
-          cmake .. -DBLISP_BUILD_CLI=ON -DCMAKE_BUILD_TYPE=Release
-          cmake --build . --config Release
+          cmake -S . -B build -DBLISP_BUILD_CLI=ON
+          cmake --build build --config Release --parallel
       - name: Upload results
         uses: actions/upload-artifact@v4
         with:
@@ -57,13 +54,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: "recursive"
-      - uses: lukka/get-cmake@latest
       - name: Build blisp tool
         run: |
-          mkdir build
-          cd build
-          cmake .. -DBLISP_BUILD_CLI=ON -DCMAKE_BUILD_TYPE=Release
-          cmake --build .
+          cmake -S . -B build -G Ninja -DBLISP_BUILD_CLI=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel
       - name: Upload results
         uses: actions/upload-artifact@v4
         with:
@@ -78,13 +72,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: "recursive"
-      - uses: lukka/get-cmake@latest
       - name: Build blisp tool
         run: |
-          mkdir build
-          cd build
-          cmake .. -DBLISP_BUILD_CLI=ON -DCMAKE_BUILD_TYPE=Release
-          cmake --build .
+          cmake -S . -B build -G Ninja -DBLISP_BUILD_CLI=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel
       - name: Upload results
         uses: actions/upload-artifact@v4
         with:
@@ -145,13 +136,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: "recursive"
-      - uses: lukka/get-cmake@latest
       - name: Build blisp tool & unit tests
         run: |
-          mkdir build
-          cd build
-          cmake .. -DBLISP_BUILD_CLI=ON -DCOMPILE_TESTS=ON
-          cmake --build .
+          cmake -S . -B build -G Ninja -DBLISP_BUILD_CLI=ON -DCOMPILE_TESTS=ON
+          cmake --build build --parallel
       - name: Run unit tests
         run: |
           cd build
