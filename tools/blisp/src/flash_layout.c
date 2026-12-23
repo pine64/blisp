@@ -23,7 +23,6 @@ static bool set_region(flash_region_t* region,
   }
   region->address = (uint32_t)address;
   region->length = (uint32_t)length;
-  region->erase_end = (uint32_t)(address + length - 1);
   return true;
 }
 
