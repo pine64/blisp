@@ -244,7 +244,8 @@ TEST_F(WriteCommand, MovesBl60xAndBl70xImagesBehindHeader) {
     EXPECT_EQ(flash[0x3000], kOldContents);
     // blisp uses write status rather than XIP SHA-256 on BL60x and BL70x.
     EXPECT_EQ(command_ids(),
-              (Bytes{kCmdFlashErase, kCmdFlashWrite, kCmdFlashErase, kCmdFlashWrite, kCmdFlashWriteCheck,
+              (Bytes{kCmdFlashErase, kCmdFlashWrite, kCmdFlashWriteCheck,
+                     kCmdFlashErase, kCmdFlashWrite, kCmdFlashWriteCheck,
                      kCmdReset}));
   }
 }
