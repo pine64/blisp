@@ -138,17 +138,8 @@ jobs:
           submodules: "recursive"
       - name: Build blisp tool & unit tests
         run: |
-          cmake -S . -B build -G Ninja -DBLISP_BUILD_CLI=ON -DCOMPILE_TESTS=ON
+          cmake -S . -B build -G Ninja -DBLISP_BUILD_CLI=ON -DCOMPILE_TESTS=ON \
+            -DBUILD_GMOCK=OFF -DINSTALL_GTEST=OFF
           cmake --build build --parallel
       - name: Run unit tests
-        run: |
-          cd build
-          for f in $(find . -type f -executable -iname "*_test"); do
-            echo "Running test file $f"
-            "$f"
-            status=$?
-            if [ $status -ne 0 ]; then
-              echo "Test $f failed with exit code $status"
-              exit $status
-            fi
-          done
+        run: ctest --test-dir build --output-on-failure --no-tests=error -j 4
