@@ -286,3 +286,26 @@ TEST_F(BlispProtocol, BoundsWriteFramesBeforeCopying) {
   EXPECT_EQ(read_u32(frame.payload, 0), 0x1234u);
   EXPECT_EQ(Bytes(frame.payload.begin() + 4, frame.payload.end()), data);
 }
+
+TEST_F(BlispProtocol, EnforcesPinecilLoaderCapacity) {
+  device = open_fake_device(port, blisp_chip_bl70x);
+  // JEDEC response captured from the Pinecil V2 loader, Macronix 8 Mbit.
+  port.queue(ok_response({0xc2, 0x20, 0x14, 0x80}));
+  uint8_t id[BLISP_JEDEC_ID_SIZE];
+  ASSERT_EQ(blisp_device_read_jedec_id(&device, id), BLISP_OK);
+  EXPECT_EQ(device.flash_limit_bytes, 0x100000u);
+  uint8_t data[2] = {};
+  uint32_t received;
+  EXPECT_EQ(blisp_device_flash_read(&device, 0xfffff, data, 2, &received),
+            BLISP_ERR_INVALID_COMMAND);
+  EXPECT_EQ(blisp_device_flash_write(&device, 0xfffff, data, 2),
+            BLISP_ERR_INVALID_COMMAND);
+  EXPECT_EQ(blisp_device_flash_erase(&device, 0xfffff, 0x100000),
+            BLISP_ERR_INVALID_COMMAND);
+  EXPECT_EQ(blisp_device_flash_erase(&device, 5, 4), BLISP_ERR_INVALID_COMMAND);
+  EXPECT_EQ(port.commands.size(), 1u);
+  port.queue(ok_response({0x12, 0x34}));
+  EXPECT_EQ(blisp_device_flash_read(&device, 0xffffe, data, 2, &received),
+            BLISP_OK);
+  EXPECT_EQ(received, 2u);
+}

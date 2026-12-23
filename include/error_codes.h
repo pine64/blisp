@@ -27,6 +27,7 @@ typedef enum {
                               // integrate (Generally serial port/OS related)
   BLISP_ERR_VERIFY_FAILED = -14,     // Flash contents differ from the input
   BLISP_ERR_INVALID_RESPONSE = -15,  // Response was truncated or malformed
+  BLISP_ERR_FLASH_CONFIG = -16,      // Unknown flash or invalid geometry
 
 } blisp_return_t;
 #endif
