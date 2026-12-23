@@ -8,6 +8,10 @@ target_include_directories(blisp_fake_serial PUBLIC
         ${CMAKE_SOURCE_DIR}/include
         $<TARGET_PROPERTY:libblisp_obj,INCLUDE_DIRECTORIES>)
 
+# Redirect sleep_ms only in the test build of blisp.c.
+set_source_files_properties(${CMAKE_SOURCE_DIR}/lib/blisp.c PROPERTIES
+        COMPILE_DEFINITIONS sleep_ms=fake_sleep_ms)
+
 function(add_blisp_lib_test name)
     add_executable(${name} test_${name}.cpp)
     set_target_properties(${name} PROPERTIES OUTPUT_NAME ${name}_test)
