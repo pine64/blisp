@@ -139,3 +139,12 @@ void blisp_sha256_finish(struct blisp_sha256* sha,
     write_u32_be(&digest[i * 4], sha->state[i]);
   }
 }
+
+void blisp_sha256_calculate(const uint8_t* data,
+                            size_t size,
+                            uint8_t digest[BLISP_SHA256_SIZE]) {
+  struct blisp_sha256 sha;
+  blisp_sha256_init(&sha);
+  blisp_sha256_update(&sha, data, size);
+  blisp_sha256_finish(&sha, digest);
+}

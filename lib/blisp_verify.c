@@ -111,6 +111,14 @@ blisp_return_t blisp_easy_flash_verify(struct blisp_device* device,
                                        const uint8_t* data,
                                        uint32_t flash_location,
                                        uint32_t data_size) {
+  return blisp_compare_flash(device, data, flash_location, data_size, true);
+}
+
+blisp_return_t blisp_compare_flash(struct blisp_device* device,
+                                   const uint8_t* data,
+                                   uint32_t flash_location,
+                                   uint32_t data_size,
+                                   bool report_mismatch) {
   if (!data) {
     return BLISP_ERR_INVALID_COMMAND;
   }
@@ -122,19 +130,18 @@ blisp_return_t blisp_easy_flash_verify(struct blisp_device* device,
   }
 
   uint8_t expected_digest[BLISP_SHA256_SIZE];
-  struct blisp_sha256 sha;
-  blisp_sha256_init(&sha);
-  blisp_sha256_update(&sha, data, data_size);
-  blisp_sha256_finish(&sha, expected_digest);
+  blisp_sha256_calculate(data, data_size, expected_digest);
 
   if (memcmp(flash_digest, expected_digest, BLISP_SHA256_SIZE) == 0) {
     return BLISP_OK;
   }
-  fprintf(stderr,
-          "SHA-256 mismatch for %" PRIu32 " bytes of flash at 0x%08" PRIx32
-          "\n",
-          data_size, flash_location);
-  print_digest("  expected: ", expected_digest);
-  print_digest("  flash:    ", flash_digest);
+  if (report_mismatch) {
+    fprintf(stderr,
+            "SHA-256 mismatch for %" PRIu32 " bytes of flash at 0x%08" PRIx32
+            "\n",
+            data_size, flash_location);
+    print_digest("  expected: ", expected_digest);
+    print_digest("  flash:    ", flash_digest);
+  }
   return BLISP_ERR_VERIFY_FAILED;
 }

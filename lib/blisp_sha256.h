@@ -31,4 +31,11 @@ void blisp_sha256_update(struct blisp_sha256* sha,
 void blisp_sha256_finish(struct blisp_sha256* sha,
                          uint8_t digest[BLISP_SHA256_SIZE]);
 
+/**
+ * Compute SHA-256 over `size` bytes starting at `data`.
+ */
+void blisp_sha256_calculate(const uint8_t* data,
+                            size_t size,
+                            uint8_t digest[BLISP_SHA256_SIZE]);
+
 #endif  // BLISP_SHA256_H

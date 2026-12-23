@@ -69,4 +69,9 @@ void blisp_discard_input(struct blisp_device* device);
 // Drain stale bytes and, on BL808, confirm command mode and XIP exit.
 blisp_return_t blisp_recover(struct blisp_device* device);
 
+// Sector repair checks for mismatches without logging each digest.
+blisp_return_t blisp_compare_flash(struct blisp_device* device,
+                                   const uint8_t* data, uint32_t address,
+                                   uint32_t size, bool report_mismatch);
+
 #endif  // BLISP_PROTOCOL_H
