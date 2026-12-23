@@ -110,6 +110,41 @@ TEST_F(BlispProtocol, WaitsForClockSwitch) {
   EXPECT_GE(fake_time_ms - start_ms, 50u);
 }
 
+class UsbHandshake : public BlispProtocol {
+ protected:
+  void SetUp() override {
+    device = open_fake_device(port, blisp_chip_bl70x);
+    device.is_usb = true;
+  }
+
+  int count_reset_messages() const {
+    int count = 0;
+    for (const Bytes& bytes : port.other_writes) {
+      count += !bytes.empty() && bytes[0] == 'B';
+    }
+    return count;
+  }
+};
+
+TEST_F(UsbHandshake, DoesNotSendResetToRunningLoader) {
+  port.on_handshake = [] { return ok_response(); };
+  EXPECT_EQ(blisp_device_handshake(&device, false), BLISP_OK);
+  EXPECT_EQ(count_reset_messages(), 0);
+}
+
+TEST_F(UsbHandshake, SendsResetWhenPlainHandshakeIsIgnored) {
+  port.on_handshake = [this] {
+    return count_reset_messages() > 0 ? ok_response() : Bytes{};
+  };
+  EXPECT_EQ(blisp_device_handshake(&device, false), BLISP_OK);
+  EXPECT_EQ(count_reset_messages(), 1);
+}
+
+TEST_F(UsbHandshake, NeverSendsResetToLoaderJustStarted) {
+  EXPECT_EQ(blisp_device_handshake(&device, true), BLISP_ERR_NO_RESPONSE);
+  EXPECT_EQ(count_reset_messages(), 0);
+}
+
 TEST_F(BlispProtocol, RecoverLeavesXipModeWithoutHandshake) {
   port.on_command = [](const SentCommand& command) {
     return command.id == BLISP_CMD_GET_BOOTINFO ? ok_response(Bytes(24, 0))

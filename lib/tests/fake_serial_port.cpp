@@ -69,8 +69,11 @@ enum sp_return sp_blocking_write(struct sp_port* port,
     if (fake(port).on_command) {
       fake(port).queue(fake(port).on_command(command));
     }
-  } else if (count > 0 && bytes[0] == 'U' && fake(port).on_handshake) {
-    fake(port).queue(fake(port).on_handshake());
+  } else {
+    fake(port).other_writes.emplace_back(bytes, bytes + count);
+    if (count > 0 && bytes[0] == 'U' && fake(port).on_handshake) {
+      fake(port).queue(fake(port).on_handshake());
+    }
   }
   return static_cast<enum sp_return>(count);
 }

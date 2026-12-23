@@ -296,11 +296,10 @@ blisp_return_t blisp_device_handshake(struct blisp_device* device,
   memset(handshake_buffer, 'U', bytes_count);
 
   for (uint8_t i = 0; i < 5; i++) {
-    if (!in_ef_loader) {
-      if (device->is_usb) {
-        sp_blocking_write(serial_port, "BOUFFALOLAB5555RESET\0\0", 22, 100);
-        drain(serial_port);
-      }
+    // Try sync first: the USB reset string can disrupt a running BL70x loader.
+    if (!in_ef_loader && device->is_usb && i > 0) {
+      sp_blocking_write(serial_port, "BOUFFALOLAB5555RESET\0\0", 22, 100);
+      drain(serial_port);
     }
     ret = sp_blocking_write(serial_port, handshake_buffer, bytes_count, 500);
     // not sure about Apple part, but FreeBSD needs it
@@ -340,7 +339,7 @@ blisp_return_t blisp_device_handshake(struct blisp_device* device,
       blisp_dlog("Received incorrect handshake response from chip (attempt %d/5).", i+1);
       blisp_dlog_no_nl("Could not find 0x%02X 0x%02X ('O', 'K') in: ", 'O', 'K');
       if (ret) {
-        for (uint8_t j=0; j <= ret; j++) {
+        for (int j = 0; j < ret; j++) {
           blisp_dlog_no_nl("0x%02X ", device->rx_buffer[j]);
         }
       }

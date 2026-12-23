@@ -28,6 +28,8 @@ extern uint64_t fake_time_ms;
 struct FakeSerialPort {
   std::deque<uint8_t> rx;
   std::vector<SentCommand> commands;
+  // Unframed writes, including USB reset and sync bytes.
+  std::vector<Bytes> other_writes;
   std::vector<unsigned int> read_timeouts_ms;
   // Callbacks return raw response bytes, including status and length.
   std::function<Bytes(const SentCommand&)> on_command;
