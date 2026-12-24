@@ -7,5 +7,7 @@ struct blisp_chip blisp_chip_bl61x = {
     .usb_isp_available = true,
     .default_xtal = "-", // ?
     .handshake_byte_multiplier = 0.003f,
-    .get_eflash_loader = NULL
+    .get_eflash_loader = NULL,
+    // FLASH_XIP_BASE in Bouffalo SDK drivers/lhal/include/bflb_flash.h
+    .flash_map_address = 0xA0000000
 };

@@ -1,6 +1,7 @@
 // Intel hex file parser test
 
 #include <gtest/gtest.h>
+#include "../../../tests/firmware_files.h"
 #include "hex_file.h"
 #include "parse_file.h"
 
@@ -14,10 +15,10 @@ TEST(HEX_FILE_PARSER, ParseTestFile) {
   // Shall return 0 on success
   ASSERT_EQ(res, 0);
   // The expected base address is 0x230F0000 + 0xFC00 = 0x230FFC00
-  ASSERT_EQ(payload_address, 0x230FFC00);
+  ASSERT_EQ(payload_address, 0x230FFC00u);
   // There are 7 data records of 16 bytes each, so payload size should be 0x70
   // (112 bytes)
-  ASSERT_EQ(payload_size, 0x70);
+  ASSERT_EQ(payload_size, 0x70u);
 
   // Optionally, check the first few bytes for expected values
   ASSERT_EQ(payload[0], 0x40);
@@ -39,9 +40,62 @@ TEST(HEX_FILE_PARSER, ParseNonExistentFile) {
   ASSERT_EQ(res, PARSED_ERROR_CANT_OPEN_FILE);
 }
 
-TEST(HEX_FILE_PARSER, ParseInvalidFormat) {
-  // This test would require creating an invalid hex file
-  // For simplicity, we'll skip actual implementation
-  // but in a real test suite we would create a file with invalid format
-  // and verify that it returns HEX_PARSE_ERROR_INVALID_FORMAT
+class HexRecords : public ::testing::Test {
+ protected:
+  int parse(const std::string& records) {
+    TemporaryFile file(".hex", records + hex_end());
+    return hex_file_parse(file.path().c_str(), &payload, &size, &address);
+  }
+
+  void TearDown() override { free(payload); }
+
+  uint8_t* payload = nullptr;
+  size_t size = 0;
+  size_t address = 0;
+};
+
+TEST_F(HexRecords, ParseInvalidFormat) {
+  EXPECT_EQ(parse(":02000004FFFF\n"), HEX_PARSE_ERROR_INVALID_FORMAT);
+  EXPECT_EQ(parse(hex_record(HEX_RECORD_DATA, 0, {})),
+            HEX_PARSE_ERROR_INVALID_FORMAT);
+}
+
+TEST_F(HexRecords, LastByteOfAddressSpaceIsValid) {
+  ASSERT_EQ(parse(hex_section(UINT32_MAX, {0xAB})), 0);
+  EXPECT_EQ(address, UINT32_MAX);
+  ASSERT_EQ(size, 1u);
+  EXPECT_EQ(payload[0], 0xAB);
+}
+
+TEST_F(HexRecords, RejectsRecordWrappingPastLastByte) {
+  EXPECT_EQ(
+      parse(hex_section(0xFFFF0000, {1}) + hex_section(UINT32_MAX, {2, 3})),
+      HEX_PARSE_ERROR_TOO_LARGE);
+  EXPECT_EQ(payload, nullptr);
+}
+
+TEST_F(HexRecords, RejectsFullAddressSpaceBeforeNarrowing) {
+  EXPECT_EQ(parse(hex_section(0, {1}) + hex_section(UINT32_MAX, {2})),
+            HEX_PARSE_ERROR_TOO_LARGE);
+  EXPECT_EQ(payload, nullptr);
+}
+
+TEST_F(HexRecords, HandlesOutOfOrderRecordsAndGaps) {
+  ASSERT_EQ(parse(hex_section(0x80000002, {3}) + hex_section(0x80000000, {1})),
+            0);
+  EXPECT_EQ(address, 0x80000000u);
+  ASSERT_EQ(size, 3u);
+  EXPECT_EQ(payload[0], 1);
+  EXPECT_EQ(payload[1], 0);
+  EXPECT_EQ(payload[2], 3);
+}
+
+TEST_F(HexRecords, HandlesMaximumRecordAtSegmentBase) {
+  std::vector<uint8_t> data(UINT8_MAX, 0xAB);
+  ASSERT_EQ(parse(hex_record(HEX_RECORD_EXTENDED_SEGMENT, 0, {0xFF, 0xFF}) +
+                  hex_record(HEX_RECORD_DATA, 1, data)),
+            0);
+  EXPECT_EQ(address, 0xFFFF1u);
+  ASSERT_EQ(size, data.size());
+  EXPECT_TRUE(std::equal(data.begin(), data.end(), payload));
 }
