@@ -1,20 +1,29 @@
 name: Build
-on: [push, pull_request]
+on:
+  push:
+    branches: [master]
+    tags: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   check-nix-flake:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: cachix/install-nix-action@v30
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
       - name: Check Nix Flake
         run: nix flake check --print-build-logs
 
   check-nix-build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: cachix/install-nix-action@v30
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
       - name: Build package
         run: nix build --print-build-logs
 
@@ -24,20 +33,17 @@ jobs:
       run:
         shell: cmd
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: "recursive"
-      - uses: lukka/get-cmake@latest
       - name: Build blisp tool
         run: |
-          mkdir build
-          cd build
-          cmake .. -DBLISP_BUILD_CLI=ON -DCMAKE_BUILD_TYPE=Release
-          cmake --build . --config Release
+          cmake -S . -B build -DBLISP_BUILD_CLI=ON
+          cmake --build build --config Release --parallel
       - name: Upload results
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: blips-windows-x86_64
+          name: blisp-windows-x86_64
           path: |
             build/tools/blisp/Release/blisp.exe
           if-no-files-found: error
@@ -45,20 +51,17 @@ jobs:
   build-macos:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: "recursive"
-      - uses: lukka/get-cmake@latest
       - name: Build blisp tool
         run: |
-          mkdir build
-          cd build
-          cmake .. -DBLISP_BUILD_CLI=ON -DCMAKE_BUILD_TYPE=Release
-          cmake --build .
+          cmake -S . -B build -G Ninja -DBLISP_BUILD_CLI=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel
       - name: Upload results
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: blips-apple-universal
+          name: blisp-apple-universal
           path: |
             build/tools/blisp/blisp
           if-no-files-found: error
@@ -66,118 +69,77 @@ jobs:
   build-linux:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: "recursive"
-      - uses: lukka/get-cmake@latest
       - name: Build blisp tool
         run: |
-          mkdir build
-          cd build
-          cmake .. -DBLISP_BUILD_CLI=ON -DCMAKE_BUILD_TYPE=Release
-          cmake --build .
+          cmake -S . -B build -G Ninja -DBLISP_BUILD_CLI=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel
       - name: Upload results
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: blips-linux-x86_64
+          name: blisp-linux-x86_64
           path: |
             build/tools/blisp/blisp
           if-no-files-found: error
 
   build-linux-alternative-arch:
-    runs-on: ubuntu-latest
-    name: Build on ${{ matrix.distro }} ${{ matrix.arch }}
-
-    # Run steps on a matrix of 4 arch/distro combinations
+    runs-on: ubuntu-26.04
+    name: Build on Linux ${{ matrix.arch }}
     strategy:
+      fail-fast: false
       matrix:
         include:
           - arch: aarch64
-            distro: ubuntu_latest
+            target: aarch64-linux-gnu
+            deb_arch: arm64
+            loader: /lib/ld-linux-aarch64.so.1
           - arch: armv7
-            distro: ubuntu_latest
+            target: arm-linux-gnueabihf
+            deb_arch: armhf
+            loader: /lib/ld-linux-armhf.so.3
           - arch: riscv64
-            distro: ubuntu_latest
+            target: riscv64-linux-gnu
+            deb_arch: riscv64
+            loader: /lib/ld-linux-riscv64-lp64d.so.1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
-          submodules: "recursive"
-      - uses: uraimo/run-on-arch-action@v2
-        name: Build artifact
-        id: build
-        with:
-          arch: ${{ matrix.arch }}
-          distro: ${{ matrix.distro }}
-
-          # Create an artifacts directory
-          setup: |
-            mkdir -p "${PWD}/artifacts"
-
-          # Mount the artifacts directory as /artifacts in the container
-          dockerRunArgs: |
-            --volume "${PWD}/artifacts:/artifacts"
-
-          # Pass some environment variables to the container
-          env: | # YAML, but pipe character is necessary
-            artifact_name: blisp-linux-${{ matrix.arch }}
-
-          # The shell to run commands with in the container
-          shell: /bin/sh
-
-          # Install some dependencies in the container. This speeds up builds if
-          # you are also using githubToken. Any dependencies installed here will
-          # be part of the container image that gets cached, so subsequent
-          # builds don't have to re-install them. The image layer is cached
-          # publicly in your project's package repository, so it is vital that
-          # no secrets are present in the container state or logs.
-          install: |
-            case "${{ matrix.distro }}" in
-              ubuntu*|jessie|stretch|buster|bullseye)
-                apt-get update -q -y
-                apt-get install -q -y git cmake build-essential
-                ;;
-            esac
-
-          # Produce a binary artifact and place it in the mounted volume
-          run: |
-            git config --global --add safe.directory /home/runner/work/blisp/blisp
-            mkdir build
-            cd build
-            cmake .. -DBLISP_BUILD_CLI=ON -DCMAKE_BUILD_TYPE=Release
-            cmake --build . -j2
-            cp ./tools/blisp/blisp "/artifacts/${artifact_name}"
-            echo "Produced artifact at /artifacts/${artifact_name}"
-
+          submodules: recursive
+      - name: Install cross-compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-${{ matrix.target }} libc6-dev-${{ matrix.deb_arch }}-cross
+      - name: Build blisp tool
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_SYSTEM_NAME=Linux \
+            -DCMAKE_SYSTEM_PROCESSOR=${{ matrix.arch }} \
+            -DCMAKE_C_COMPILER=${{ matrix.target }}-gcc \
+            -DBLISP_BUILD_CLI=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel
+      - name: Verify target ABI and stage executable
+        run: |
+          readelf -lW build/tools/blisp/blisp | grep -F "[Requesting program interpreter: ${{ matrix.loader }}]"
+          cp build/tools/blisp/blisp blisp-linux-${{ matrix.arch }}
       - name: Upload results
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: blisp-linux-${{ matrix.arch }}
-          path: |
-            artifacts/blisp-*
+          path: blisp-linux-${{ matrix.arch }}
           if-no-files-found: error
 
   test-linux:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: "recursive"
-      - uses: lukka/get-cmake@latest
       - name: Build blisp tool & unit tests
         run: |
-          mkdir build
-          cd build
-          cmake .. -DBLISP_BUILD_CLI=ON -DCOMPILE_TESTS=ON
-          cmake --build .
+          cmake -S . -B build -G Ninja -DBLISP_BUILD_CLI=ON -DCOMPILE_TESTS=ON \
+            -DBUILD_GMOCK=OFF -DINSTALL_GTEST=OFF
+          cmake --build build --parallel
       - name: Run unit tests
-        run: |
-          cd build
-          for f in $(find . -type f -executable -iname "*_test"); do
-            echo "Running test file $f"
-            "$f"
-            status=$?
-            if [ $status -ne 0 ]; then
-              echo "Test $f failed with exit code $status"
-              exit $status
-            fi
-          done
+        run: ctest --test-dir build --output-on-failure --no-tests=error -j 4
