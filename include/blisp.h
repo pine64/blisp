@@ -19,9 +19,15 @@ struct blisp_device {
   uint32_t serial_timeout; // in ms
   bool is_usb;
   uint32_t current_baud_rate;
-  uint8_t rx_buffer[5000];  // TODO:
+  uint8_t rx_buffer[5000];
   uint8_t tx_buffer[5000];
   uint16_t error_code;
+  uint32_t sector_size_bytes;
+  uint16_t page_size_bytes;
+  uint16_t sector_erase_ms;
+  uint32_t chip_erase_ms;
+  // Exclusive address limit: 2^32 before a JEDEC capacity is available.
+  uint64_t flash_limit_bytes;
 };
 
 struct blisp_boot_info {
@@ -55,6 +61,11 @@ blisp_return_t blisp_device_write_memory(struct blisp_device* device,
                                          bool wait_for_res);
 blisp_return_t blisp_device_check_image(struct blisp_device* device);
 blisp_return_t blisp_device_run_image(struct blisp_device* device);
+// Reject empty ranges and addresses outside the flash before starting I/O.
+blisp_return_t blisp_check_flash_range(const struct blisp_device* device,
+                                       uint32_t address,
+                                       uint64_t size_bytes);
+
 blisp_return_t blisp_device_flash_erase(struct blisp_device* device,
                                         uint32_t start_address,
                                         uint32_t end_address);

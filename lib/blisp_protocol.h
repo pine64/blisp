@@ -6,8 +6,16 @@
 #include <stdint.h>
 #include "blisp.h"
 
+// Geometry supported by the BL808 sector repair algorithm.
+#define BLISP_SECTOR_SIZE_BYTES (4 * 1024)
+#define BLISP_PAGE_SIZE_BYTES 256
+// Verify in 64 KiB blocks to bound retries on noisy links.
+#define BLISP_FLASH_BLOCK_BYTES (64 * 1024)
+#define BLISP_BLOCK_MAX_ATTEMPTS 5
+
 // Command IDs: Bouffalo SDK examples/boot2_isp/bflb_eflash_loader_cmds.h.
 enum blisp_command {
+  BLISP_CMD_GET_BOOTINFO = 0x10,
   BLISP_CMD_CLK_SET = 0x22,
   BLISP_CMD_FLASH_ERASE = 0x30,
   BLISP_CMD_FLASH_WRITE = 0x31,
@@ -52,5 +60,13 @@ int blisp_receive_response(struct blisp_device* device,
 int blisp_receive_response_timeout(struct blisp_device* device,
                                     bool expect_payload,
                                     uint32_t timeout_ms);
+
+/**
+ * Drain stale input until the port is idle or the byte limit is reached.
+ */
+void blisp_discard_input(struct blisp_device* device);
+
+// Drain stale bytes and, on BL808, confirm command mode and XIP exit.
+blisp_return_t blisp_recover(struct blisp_device* device);
 
 #endif  // BLISP_PROTOCOL_H

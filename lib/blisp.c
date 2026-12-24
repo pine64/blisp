@@ -9,16 +9,18 @@
 #include <blisp_struct.h>
 #include "blisp_protocol.h"
 
-#define DEBUG
-
-#define DEFAULT_RESPONSE_TIMEOUT_MS 1000
-// host_rx_timeout in Bouffalo SDK chips/bl808/eflash_loader/eflash_loader_cfg.conf
-#define BL808_RESPONSE_TIMEOUT_MS 2000
-// The BL808 sends nothing until an erase completes, so the whole erase has to
-// fit in one timeout. erase_time_out in the same eflash_loader_cfg.conf.
-#define BL808_ERASE_TIMEOUT_MS (100 * 1000)
-// Above the 200 s worst case chip erase of a Winbond W25Q128FW.
-#define BL808_CHIP_ERASE_TIMEOUT_MS (250 * 1000)
+// BL808 ROM 1.0.8.8 stopped accepting commands after ~2 s idle at 1 Mbaud.
+#define RESPONSE_TIMEOUT_MS 1000
+#define BL808_COMMAND_IDLE_MS 2000
+#define BL808_COMMAND_IDLE_MARGIN_MS 300
+#define BL808_PROBE_TIMEOUT_MS 300
+#define BL808_RECOVER_MAX_ATTEMPTS 3
+// Flash Cube chips/bl808/eflash_loader/eflash_loader_cfg.conf: erase_time_out.
+#define BL808_ERASE_MAX_TIMEOUT_MS (100 * 1000)
+#define MIN_SECTOR_TIMEOUT_MS 1000
+#define MIN_CHIP_TIMEOUT_MS (250 * 1000)
+#define COMMAND_HEADER_BYTES 4
+#define FLASH_ADDRESS_BYTES 4
 
 // Allow the PLL to settle. Flash Cube User Guide §5 shows a similar delay.
 #define BL808_CLOCK_SETTLE_MS 120
@@ -27,6 +29,11 @@
 #define PAYLOAD_LATENCY_MS 100
 // 8N1 framing: start bit, 8 data bits and stop bit.
 #define UART_BITS_PER_BYTE 10
+
+// Stop draining after this many milliseconds without input.
+#define INPUT_QUIET_MS 50
+// Bound the drain if application logs keep arriving.
+#define DISCARD_MAX_BYTES (64 * 1024)
 
 // Boot info offsets exclude the status and length fields.
 #define BOOT_INFO_SW_USAGE_0_OFFSET 8
@@ -47,14 +54,15 @@ blisp_return_t blisp_device_init(struct blisp_device* device,
                                  struct blisp_chip* chip) {
   device->chip = chip;
   device->is_usb = false;
+  device->flash_limit_bytes = UINT64_C(1) << 32;
+  device->sector_erase_ms = 0;
+  device->chip_erase_ms = 0;
   device->current_baud_rate = BLISP_DEFAULT_BAUDRATE;
+  device->sector_size_bytes = BLISP_SECTOR_SIZE_BYTES;
+  device->page_size_bytes = BLISP_PAGE_SIZE_BYTES;
   fill_crcs(&bl808_header);
 
-  if (device->chip->type == BLISP_CHIP_BL808) {
-    device->serial_timeout = BL808_RESPONSE_TIMEOUT_MS;
-  } else {
-    device->serial_timeout = DEFAULT_RESPONSE_TIMEOUT_MS;
-  }
+  device->serial_timeout = RESPONSE_TIMEOUT_MS;
 
   return BLISP_OK;
 }
@@ -135,9 +143,6 @@ blisp_return_t blisp_device_open(struct blisp_device* device,
   return BLISP_OK;
 }
 
-#define COMMAND_HEADER_BYTES 4
-#define FLASH_ADDRESS_BYTES 4
-
 blisp_return_t blisp_send_command(struct blisp_device* device,
                                   uint8_t command,
                                   void* payload,
@@ -212,6 +217,20 @@ static int receive_payload(struct blisp_device* device) {
   return length;
 }
 
+void blisp_discard_input(struct blisp_device* device) {
+  struct sp_port* serial_port = device->serial_port;
+  uint32_t discarded_size = 0;
+  while (discarded_size < DISCARD_MAX_BYTES) {
+    // A short USB read does not imply the end of a response.
+    int ret = sp_blocking_read_next(serial_port, device->rx_buffer,
+                                    sizeof(device->rx_buffer), INPUT_QUIET_MS);
+    if (ret <= 0) {
+      return;
+    }
+    discarded_size += (uint32_t)ret;
+  }
+}
+
 int blisp_receive_response(struct blisp_device* device,
                             bool expect_payload) {
   return blisp_receive_response_timeout(device, expect_payload,
@@ -277,11 +296,10 @@ blisp_return_t blisp_device_handshake(struct blisp_device* device,
   memset(handshake_buffer, 'U', bytes_count);
 
   for (uint8_t i = 0; i < 5; i++) {
-    if (!in_ef_loader) {
-      if (device->is_usb) {
-        sp_blocking_write(serial_port, "BOUFFALOLAB5555RESET\0\0", 22, 100);
-        drain(serial_port);
-      }
+    // Try sync first: the USB reset string can disrupt a running BL70x loader.
+    if (!in_ef_loader && device->is_usb && i > 0) {
+      sp_blocking_write(serial_port, "BOUFFALOLAB5555RESET\0\0", 22, 100);
+      drain(serial_port);
     }
     ret = sp_blocking_write(serial_port, handshake_buffer, bytes_count, 500);
     // not sure about Apple part, but FreeBSD needs it
@@ -321,7 +339,7 @@ blisp_return_t blisp_device_handshake(struct blisp_device* device,
       blisp_dlog("Received incorrect handshake response from chip (attempt %d/5).", i+1);
       blisp_dlog_no_nl("Could not find 0x%02X 0x%02X ('O', 'K') in: ", 'O', 'K');
       if (ret) {
-        for (uint8_t j=0; j <= ret; j++) {
+        for (int j = 0; j < ret; j++) {
           blisp_dlog_no_nl("0x%02X ", device->rx_buffer[j]);
         }
       }
@@ -333,11 +351,53 @@ blisp_return_t blisp_device_handshake(struct blisp_device* device,
   return BLISP_ERR_NO_RESPONSE;
 }
 
+static blisp_return_t probe_bl808(struct blisp_device* device) {
+  struct blisp_boot_info info;
+  uint32_t previous_timeout = device->serial_timeout;
+  device->serial_timeout = BL808_PROBE_TIMEOUT_MS;
+  blisp_return_t ret = blisp_device_get_boot_info(device, &info);
+  device->serial_timeout = previous_timeout;
+  return ret;
+}
+
+blisp_return_t blisp_recover(struct blisp_device* device) {
+  blisp_discard_input(device);
+  if (device->chip->type != BLISP_CHIP_BL808) {
+    return BLISP_OK;
+  }
+
+  blisp_return_t ret = probe_bl808(device);
+  for (int attempt = 0; ret != BLISP_OK && attempt < BL808_RECOVER_MAX_ATTEMPTS;
+       ++attempt) {
+    // Let the ROM discard any incomplete command before sending sync bytes.
+    sleep_ms(BL808_COMMAND_IDLE_MS + BL808_COMMAND_IDLE_MARGIN_MS);
+    blisp_discard_input(device);
+    ret = blisp_device_handshake(device, true);
+    blisp_discard_input(device);
+    if (ret == BLISP_OK) {
+      ret = probe_bl808(device);
+    }
+  }
+  if (ret != BLISP_OK) {
+    blisp_dlog("BL808 recovery failed: boot info unavailable (%d)", ret);
+    return ret;
+  }
+  // A missing XIP acknowledgement leaves the controller state unknown.
+  ret = blisp_send_command(device, BLISP_CMD_XIP_READ_FINISH, NULL, 0, true);
+  if (ret == BLISP_OK) {
+    ret = blisp_receive_response(device, false);
+  }
+  if (ret != BLISP_OK) {
+    blisp_dlog("BL808 recovery failed: cannot exit XIP mode (%d)", ret);
+  }
+  return ret;
+}
+
 blisp_return_t blisp_device_get_boot_info(struct blisp_device* device,
                                           struct blisp_boot_info* boot_info) {
   int ret;
 
-  ret = blisp_send_command(device, 0x10, NULL, 0, false);
+  ret = blisp_send_command(device, BLISP_CMD_GET_BOOTINFO, NULL, 0, false);
   if (ret < 0)
     return ret;
 
@@ -498,26 +558,55 @@ static blisp_return_t wait_for_erase(struct blisp_device* device,
   return ret;
 }
 
+static uint32_t bl808_erase_timeout_ms(const struct blisp_device* device,
+                                       uint32_t start, uint32_t end) {
+  uint64_t sectors = (uint64_t)(end / device->sector_size_bytes) -
+                     start / device->sector_size_bytes + 1;
+  // SDK bflb_sflash.c polls at 500 us intervals, up to 3 * time_e_sector.
+  uint32_t per_sector_ms = 2u * device->sector_erase_ms;
+  if (per_sector_ms < MIN_SECTOR_TIMEOUT_MS) {
+    per_sector_ms = MIN_SECTOR_TIMEOUT_MS;
+  }
+  uint64_t timeout_ms = RESPONSE_TIMEOUT_MS + sectors * per_sector_ms;
+  // Allow at least one 64 KiB block at the configured sector erase rate.
+  uint32_t max_ms = RESPONSE_TIMEOUT_MS +
+                    (BLISP_FLASH_BLOCK_BYTES / BLISP_SECTOR_SIZE_BYTES) *
+                        per_sector_ms;
+  if (max_ms < BL808_ERASE_MAX_TIMEOUT_MS) {
+    max_ms = BL808_ERASE_MAX_TIMEOUT_MS;
+  }
+  return timeout_ms < max_ms ? (uint32_t)timeout_ms : max_ms;
+}
+
 blisp_return_t blisp_device_flash_erase(struct blisp_device* device,
                                         uint32_t start_address,
                                         uint32_t end_address) {
+  if (start_address > end_address || !device->sector_size_bytes ||
+      blisp_check_flash_range(device, start_address,
+                              (uint64_t)end_address - start_address + 1)) {
+    return BLISP_ERR_INVALID_COMMAND;
+  }
   uint8_t payload[8];
-  *(uint32_t*)(payload + 0) = start_address;
-  *(uint32_t*)(payload + 4) = end_address;
-
+  blisp_store_u32_le(payload, start_address);
+  blisp_store_u32_le(payload + 4, end_address);
   blisp_return_t ret = blisp_send_command(
-      device, BLISP_CMD_FLASH_ERASE, payload, 8, true);
-  if (ret != BLISP_OK)
+      device, BLISP_CMD_FLASH_ERASE, payload, sizeof(payload), true);
+  if (ret != BLISP_OK) {
     return ret;
-  return wait_for_erase(device, BL808_ERASE_TIMEOUT_MS);
+  }
+  return wait_for_erase(device, bl808_erase_timeout_ms(device, start_address,
+                                                      end_address));
 }
 
 blisp_return_t blisp_device_chip_erase(struct blisp_device* device) {
   blisp_return_t ret = blisp_send_command(
       device, BLISP_CMD_FLASH_CHIPERASE, NULL, 0, true);
-  if (ret != BLISP_OK)
+  if (ret != BLISP_OK) {
     return ret;
-  return wait_for_erase(device, BL808_CHIP_ERASE_TIMEOUT_MS);
+  }
+  uint32_t timeout_ms = RESPONSE_TIMEOUT_MS + 2u * device->chip_erase_ms;
+  return wait_for_erase(device, timeout_ms < MIN_CHIP_TIMEOUT_MS
+                                    ? MIN_CHIP_TIMEOUT_MS : timeout_ms);
 }
 
 blisp_return_t blisp_device_flash_write(struct blisp_device* device,
@@ -526,7 +615,8 @@ blisp_return_t blisp_device_flash_write(struct blisp_device* device,
                                         uint32_t payload_size) {
   const size_t max_bytes = sizeof(device->tx_buffer) - COMMAND_HEADER_BYTES -
                            FLASH_ADDRESS_BYTES;
-  if (!payload || payload_size == 0 || payload_size > max_bytes) {
+  if (!payload || payload_size > max_bytes ||
+      blisp_check_flash_range(device, start_address, payload_size)) {
     return BLISP_ERR_INVALID_COMMAND;
   }
   uint8_t* buffer = device->tx_buffer + COMMAND_HEADER_BYTES;

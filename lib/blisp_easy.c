@@ -6,12 +6,16 @@
 #include <inttypes.h>
 #include <string.h>
 
-static blisp_return_t blisp_easy_transport_read(
+static int blisp_easy_transport_read(
     struct blisp_easy_transport* transport,
     void* buffer,
     uint32_t size) {
   if (transport->type == 0) {
-    // TODO: Implement reading more than available
+    uint32_t position = transport->data.memory.current_position;
+    uint32_t length = transport->data.memory.data_size;
+    if (position > length || size > length - position) {
+      return BLISP_EASY_ERR_TRANSPORT_ERROR;
+    }
     memcpy(buffer,
            (uint8_t*)transport->data.memory.data_location +
                transport->data.memory.current_position,
@@ -19,7 +23,10 @@ static blisp_return_t blisp_easy_transport_read(
     transport->data.memory.current_position += size;
     return size;
   } else {
-    return fread(buffer, size, 1, transport->data.file_handle);
+    if (fread(buffer, 1, size, transport->data.file_handle) != size) {
+      return BLISP_EASY_ERR_TRANSPORT_ERROR;
+    }
+    return (int)size;
   }
 }
 
@@ -333,6 +340,9 @@ int32_t blisp_easy_flash_write(struct blisp_device* device,
                                uint32_t flash_location,
                                uint32_t data_size,
                                blisp_easy_progress_callback progress_callback) {
+  if (blisp_check_flash_range(device, flash_location, data_size)) {
+    return BLISP_ERR_INVALID_COMMAND;
+  }
   int32_t ret;
 #if defined(__APPLE__) || defined(__FreeBSD__)
   const uint16_t buffer_max_size = 372 * 1;
