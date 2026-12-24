@@ -27,12 +27,14 @@ struct blisp_device {
 struct blisp_boot_info {
   uint8_t boot_rom_version[4];
   uint8_t chip_id[8];  // TODO: BL60X only 6 bytes
+  // Raw ef_sw_usage_0 word, zero if absent. See boot_efuse_sw_cfg0_t in
+  // the SDK boot2_isp port for each chip.
+  uint32_t sw_usage_0;
 };
 
-// TODO: Refactor variable names, so all will follow same semantic, like
-// image_run, image_check etc.
-
 blisp_return_t blisp_device_init(struct blisp_device* device, struct blisp_chip* chip);
+#define BLISP_DEFAULT_BAUDRATE 460800
+// A baud rate of zero selects the default on native USB ISP only.
 blisp_return_t blisp_device_open(struct blisp_device* device, const char* port_name,
                                  uint32_t baudrate);
 blisp_return_t blisp_device_handshake(struct blisp_device* device, bool in_ef_loader);
@@ -63,6 +65,7 @@ blisp_return_t blisp_device_flash_write(struct blisp_device* device,
                                         uint32_t payload_size);
 
 blisp_return_t blisp_device_program_check(struct blisp_device* device);
+// Reset may interrupt the reply. A complete NACK returns BLISP_ERR_CHIP_ERR.
 blisp_return_t blisp_device_reset(struct blisp_device* device);
 void blisp_device_close(struct blisp_device* device);
 

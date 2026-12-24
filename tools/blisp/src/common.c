@@ -76,9 +76,6 @@ blisp_return_t blisp_common_prepare_flash(struct blisp_device* device) {
   // (relatively) short timeout.
   //
   // NOTE: This appears to be how BouffaloLab software does it as well.
-  //
-  // NOTE: Modifying the timeout is mandatory for BL808;
-  //       see blisp.c:blisp_device_init()
   previous_timeout = device->serial_timeout;
   device->serial_timeout = 500;
   printf("Testing if we can skip the handshake...\n");

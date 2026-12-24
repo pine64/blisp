@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: MIT
+#include <gtest/gtest.h>
+#include <chrono>
+#include "fake_serial_port.h"
+
+class BlispProtocol : public ::testing::Test {
+ protected:
+  FakeSerialPort port;
+  struct blisp_device device = open_fake_device(port, blisp_chip_bl808);
+};
+
+TEST_F(BlispProtocol, ReceivesPayload) {
+  port.queue(ok_response({1, 2, 3}));
+  ASSERT_EQ(blisp_receive_response(&device, true), 3);
+  EXPECT_EQ(device.rx_buffer[0], 1);
+  EXPECT_EQ(device.rx_buffer[2], 3);
+  EXPECT_TRUE(port.rx.empty());
+}
+
+TEST_F(BlispProtocol, ReceivesLargestPayload) {
+  port.queue(ok_response(Bytes(sizeof(device.rx_buffer), 0xA5)));
+  EXPECT_EQ(blisp_receive_response(&device, true),
+            static_cast<int>(sizeof(device.rx_buffer)));
+}
+
+TEST_F(BlispProtocol, RejectsPayloadLargerThanBuffer) {
+  port.queue(ok_response(Bytes(sizeof(device.rx_buffer) + 1, 0xA5)));
+  EXPECT_EQ(blisp_receive_response(&device, true), BLISP_ERR_INVALID_RESPONSE);
+}
+
+TEST_F(BlispProtocol, RejectsTruncatedPayload) {
+  Bytes response = ok_response({1, 2, 3});
+  response.pop_back();
+  port.queue(response);
+  EXPECT_EQ(blisp_receive_response(&device, true), BLISP_ERR_INVALID_RESPONSE);
+}
+
+TEST_F(BlispProtocol, RejectsMissingPayloadLength) {
+  port.queue({'O', 'K', 1});
+  EXPECT_EQ(blisp_receive_response(&device, true), BLISP_ERR_INVALID_RESPONSE);
+}
+
+TEST_F(BlispProtocol, ReportsSilenceAndChipErrors) {
+  EXPECT_EQ(blisp_receive_response(&device, false), BLISP_ERR_NO_RESPONSE);
+  port.queue(fail_response(0x0103));
+  EXPECT_EQ(blisp_receive_response(&device, false), BLISP_ERR_CHIP_ERR);
+  EXPECT_EQ(device.error_code, 0x0103);
+}
+
+TEST_F(BlispProtocol, PayloadTimeoutCoversWireTimeAtLowBaudRate) {
+  constexpr uint32_t kSize = 4096;
+  device.current_baud_rate = 9600;
+  port.queue(ok_response(Bytes(kSize, 0)));
+  ASSERT_EQ(blisp_receive_response(&device, true), static_cast<int>(kSize));
+  // 10 bits per byte at 9600 baud
+  EXPECT_GT(port.read_timeouts_ms.back(), kSize * 10 * 1000 / 9600);
+}
+
+TEST_F(BlispProtocol, NoReadWaitsForever) {
+  port.on_command = [](const SentCommand&) { return ok_response(); };
+  ASSERT_EQ(blisp_device_flash_erase(&device, 0, 0xFFF), BLISP_OK);
+  ASSERT_EQ(blisp_device_chip_erase(&device), BLISP_OK);
+  ASSERT_EQ(blisp_device_program_check(&device), BLISP_OK);
+  // libserialport treats a timeout of 0 as no timeout
+  for (unsigned int timeout_ms : port.read_timeouts_ms) {
+    EXPECT_GT(timeout_ms, 0u);
+  }
+}
+
+TEST_F(BlispProtocol, EraseWaitsWhilePending) {
+  port.queue({'P', 'D', 'P', 'D', 'O', 'K'});
+  EXPECT_EQ(blisp_device_flash_erase(&device, 0x1000, 0x1FFF), BLISP_OK);
+  ASSERT_EQ(port.commands.size(), 1u);
+  EXPECT_EQ(port.commands[0].id, BLISP_CMD_FLASH_ERASE);
+  EXPECT_EQ(read_u32(port.commands[0].payload, 0), 0x1000u);
+  EXPECT_EQ(read_u32(port.commands[0].payload, 4), 0x1FFFu);
+}
+
+TEST_F(BlispProtocol, WaitsForClockSwitch) {
+  using Clock = std::chrono::steady_clock;
+  Clock::time_point acknowledged;
+  port.on_command = [&acknowledged](const SentCommand&) {
+    acknowledged = Clock::now();
+    return ok_response();
+  };
+  ASSERT_EQ(bl808_load_clock_para(&device, true, device.current_baud_rate),
+            BLISP_OK);
+  EXPECT_GE(Clock::now() - acknowledged, std::chrono::milliseconds(50));
+}
+
+// Flash Cube User Guide §5, BL616 boot info. The BL616 uses bits 19:14
+// for sf_pin_cfg; BL808 uses 18:14.
+static const Bytes kBootInfo = {0x01, 0x00, 0x16, 0x06, 0x00, 0x00, 0x01, 0x00,
+                                0x27, 0x92, 0x80, 0x01, 0x5e, 0x64, 0xde, 0x05,
+                                0xb9, 0x18, 0x19, 0x00, 0x0f, 0x75, 0x80, 0x10};
+
+TEST_F(BlispProtocol, ParsesBootInfo) {
+  port.queue(ok_response(kBootInfo));
+  struct blisp_boot_info info;
+  ASSERT_EQ(blisp_device_get_boot_info(&device, &info), BLISP_OK);
+  EXPECT_EQ(info.boot_rom_version[0], 0x01);
+  EXPECT_EQ(info.chip_id[0], 0x5e);
+  EXPECT_EQ(info.chip_id[5], 0x18);
+  EXPECT_EQ((info.sw_usage_0 >> 14) & 0x3F, 0x02u);
+}
+
+TEST_F(BlispProtocol, RejectsShortBl808BootInfo) {
+  port.queue(ok_response({1, 0, 0, 0}));
+  struct blisp_boot_info info;
+  EXPECT_EQ(blisp_device_get_boot_info(&device, &info),
+            BLISP_ERR_INVALID_RESPONSE);
+}
+
+TEST_F(BlispProtocol, AcceptsVersionOnlyBootInfoFromOtherChips) {
+  device = open_fake_device(port, blisp_chip_bl70x);
+  port.queue(ok_response({0xFF, 0xFF, 0xFF, 0xFF}));
+  struct blisp_boot_info info;
+  ASSERT_EQ(blisp_device_get_boot_info(&device, &info), BLISP_OK);
+  EXPECT_EQ(info.boot_rom_version[3], 0xFF);
+  EXPECT_EQ(info.sw_usage_0, 0u);
+}
+
+TEST_F(BlispProtocol, ZeroBaudUsesNominalRateOnlyForNativeUsb) {
+  EXPECT_EQ(blisp_device_open(&device, "uart", 0), BLISP_ERR_INVALID_COMMAND);
+  ASSERT_EQ(blisp_device_open(&device, "usb-isp", 0), BLISP_OK);
+  EXPECT_EQ(device.current_baud_rate, BLISP_DEFAULT_BAUDRATE);
+  blisp_device_close(&device);
+  ASSERT_EQ(blisp_device_open(&device, "uart", 1000000), BLISP_OK);
+  EXPECT_EQ(device.current_baud_rate, 1000000u);
+  blisp_device_close(&device);
+}
+
+TEST_F(BlispProtocol, ResetAcceptsDisconnectButReportsChipErrors) {
+  EXPECT_EQ(blisp_device_reset(&device), BLISP_OK);
+  port.queue(fail_response(0x0103));
+  EXPECT_EQ(blisp_device_reset(&device), BLISP_ERR_CHIP_ERR);
+  EXPECT_EQ(device.error_code, 0x0103);
+}
+
+TEST_F(BlispProtocol, BoundsWriteFramesBeforeCopying) {
+  Bytes data(sizeof(device.tx_buffer) - 8, 0xa5);
+  EXPECT_EQ(blisp_device_flash_write(&device, 0, data.data(), data.size() + 1),
+            BLISP_ERR_INVALID_COMMAND);
+  EXPECT_EQ(blisp_device_flash_write(&device, 0, data.data(), UINT32_MAX),
+            BLISP_ERR_INVALID_COMMAND);
+  EXPECT_EQ(blisp_send_command(&device, 0x31, data.data(), UINT16_MAX, true),
+            BLISP_ERR_INVALID_COMMAND);
+  EXPECT_TRUE(port.commands.empty());
+  port.queue(ok_response());
+  ASSERT_EQ(blisp_device_flash_write(&device, 0x1234, data.data(), data.size()),
+            BLISP_OK);
+  const auto& frame = port.commands.back();
+  EXPECT_EQ(read_u32(frame.payload, 0), 0x1234u);
+  EXPECT_EQ(Bytes(frame.payload.begin() + 4, frame.payload.end()), data);
+}

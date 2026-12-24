@@ -9,13 +9,16 @@ option(BLISP_BUILD_CLI "Build CLI Tool" OFF)
 option(BLISP_USE_SYSTEM_LIBRARIES "Use system-installed libraries" "${CMAKE_USE_SYSTEM_LIBRARIES}")
 option(COMPILE_TESTS "Compile the tests" OFF)
 
-add_library(libblisp_obj OBJECT
-        lib/blisp.c
-        lib/blisp_easy.c
-        lib/blisp_util.c
-        lib/chip/blisp_chip_bl60x.c
-        lib/chip/blisp_chip_bl70x.c
-        lib/chip/blisp_chip_bl808.c)
+# Library sources without libserialport, which lib/tests replaces with a fake
+set(BLISP_CORE_SOURCES
+        ${CMAKE_SOURCE_DIR}/lib/blisp.c
+        ${CMAKE_SOURCE_DIR}/lib/blisp_easy.c
+        ${CMAKE_SOURCE_DIR}/lib/blisp_util.c
+        ${CMAKE_SOURCE_DIR}/lib/chip/blisp_chip_bl60x.c
+        ${CMAKE_SOURCE_DIR}/lib/chip/blisp_chip_bl70x.c
+        ${CMAKE_SOURCE_DIR}/lib/chip/blisp_chip_bl808.c)
+
+add_library(libblisp_obj OBJECT ${BLISP_CORE_SOURCES})
 
 target_include_directories(libblisp_obj PRIVATE ${CMAKE_SOURCE_DIR}/include/)
 if (NOT CMAKE_C_COMPILER_ID MATCHES "MSVC")
@@ -35,6 +38,7 @@ add_library(libblisp_static STATIC $<TARGET_OBJECTS:libblisp_obj>)
 
 set(BLISP_PUBLIC_HEADERS
     include/blisp.h
+    include/error_codes.h
     include/blisp_easy.h
     include/blisp_chip.h
     include/blisp_struct.h
@@ -42,15 +46,15 @@ set(BLISP_PUBLIC_HEADERS
 
 set_target_properties(libblisp PROPERTIES
         PUBLIC_HEADER "${BLISP_PUBLIC_HEADERS}"
-        VERSION 0.0.5
-        SOVERSION 1
+        VERSION 2.0.0
+        SOVERSION 2
         LIBRARY_OUTPUT_DIRECTORY "shared"
         OUTPUT_NAME "blisp")
 
 set_target_properties(libblisp_static PROPERTIES
         PUBLIC_HEADER "${BLISP_PUBLIC_HEADERS}"
-        VERSION 0.0.5
-        SOVERSION 1
+        VERSION 2.0.0
+        SOVERSION 2
         ARCHIVE_OUTPUT_DIRECTORY "static"
         OUTPUT_NAME "blisp")
 
@@ -133,6 +137,7 @@ if(COMPILE_TESTS)
     add_library(GTest::GTest INTERFACE IMPORTED)
     target_link_libraries(GTest::GTest INTERFACE gtest_main)
 
+    add_subdirectory(lib/tests)
     add_subdirectory(tools/blisp/src/file_parsers/dfu/tests)
     add_subdirectory(tools/blisp/src/file_parsers/hex/tests)
 endif(COMPILE_TESTS)
