@@ -21,3 +21,6 @@ endfunction()
 
 # add_blisp_lib_test(x) builds test_x.cpp into the executable x_test
 add_blisp_lib_test(blisp_protocol)
+add_blisp_lib_test(flash_read)
+add_blisp_lib_test(sha256)
+add_blisp_lib_test(verify)

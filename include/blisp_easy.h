@@ -51,4 +51,26 @@ int32_t blisp_easy_flash_write(struct blisp_device* device,
                                uint32_t data_size,
                                blisp_easy_progress_callback progress_callback);
 
+/**
+ * Copy `data_size` bytes from flash offset `flash_location` to `output`.
+ * Retry failed blocks up to four times. If XIP SHA-256 is available, verify
+ * each block before writing it. The read reply itself has no checksum.
+ */
+int32_t blisp_easy_flash_read(struct blisp_device* device,
+                              FILE* output,
+                              uint32_t flash_location,
+                              uint32_t data_size,
+                              blisp_easy_progress_callback progress_callback);
+
+/**
+ * Compare the SHA-256 of `data` with the digest of `data_size` bytes at
+ * flash offset `flash_location`. Return BLISP_OK on a match,
+ * BLISP_ERR_VERIFY_FAILED on mismatch or BLISP_ERR_NOT_IMPLEMENTED if the
+ * target lacks XIP SHA-256 support.
+ */
+blisp_return_t blisp_easy_flash_verify(struct blisp_device* device,
+                                       const uint8_t* data,
+                                       uint32_t flash_location,
+                                       uint32_t data_size);
+
 #endif  // BLISP_BLISP_EASY_H
