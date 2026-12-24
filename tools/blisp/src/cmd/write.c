@@ -171,61 +171,35 @@ typedef union {
   struct bl808_bootheader_t bl808;
 } generated_header_t;
 
-static blisp_return_t erase_region(struct blisp_device* device,
-                                   const flash_region_t* region) {
-  blisp_return_t ret =
-      blisp_device_flash_erase(device, region->address, region->erase_end);
+static blisp_return_t program_region(struct blisp_device* device,
+                                     const char* name,
+                                     const uint8_t* data,
+                                     const flash_region_t* region,
+                                     blisp_easy_progress_callback callback) {
+  printf("Flashing the %s, %" PRIu32 " bytes @ 0x%08" PRIx32 "...\n", name,
+         region->length, region->address);
+  blisp_return_t ret = blisp_easy_flash_program(device, data, region->address,
+                                                region->length, callback);
   if (ret != BLISP_OK) {
     fprintf(stderr,
-            "Failed to erase flash from 0x%08" PRIx32 " to 0x%08" PRIx32
+            "Failed to write the %s, %" PRIu32 " bytes @ 0x%08" PRIx32
             ", ret: %d\n",
-            region->address, region->erase_end, ret);
+            name, region->length, region->address, ret);
   }
   return ret;
 }
 
 static blisp_return_t write_generated_header(struct blisp_device* device,
-                                             const flash_layout_t* layout,
-                                             generated_header_t* header) {
-  memset(header, 0, sizeof(*header));
+                                             const flash_layout_t* layout) {
+  generated_header_t header;
+  memset(&header, 0, sizeof(header));
   if (layout->generated_header == BOOT_HEADER_BL808) {
-    build_bl808_boot_header(&header->bl808, layout->payload.length);
+    build_bl808_boot_header(&header.bl808, layout->payload.length);
   } else {
-    fill_up_boot_header(&header->bl60x_bl70x);
+    fill_up_boot_header(&header.bl60x_bl70x);
   }
-
-  printf("Erasing flash to flash boot header\n");
-  blisp_return_t ret = erase_region(device, &layout->header);
-  if (ret != BLISP_OK) {
-    return ret;
-  }
-
-  printf("Flashing boot header...\n");
-  ret = blisp_device_flash_write(device, layout->header.address,
-                                 (uint8_t*)header, layout->header.length);
-  if (ret != BLISP_OK) {
-    fprintf(stderr, "Failed to write boot header, ret: %d\n", ret);
-  }
-  return ret;
-}
-
-static blisp_return_t verify_region(struct blisp_device* device,
-                                    const char* name,
-                                    const uint8_t* data,
-                                    const flash_region_t* region) {
-  printf("Verifying the %s...\n", name);
-  blisp_return_t ret =
-      blisp_easy_flash_verify(device, data, region->address, region->length);
-  if (ret == BLISP_ERR_VERIFY_FAILED) {
-    fprintf(stderr,
-            "Verification failed: the %" PRIu32
-            " bytes of flash at 0x%08" PRIx32 " differ from the %s.\n",
-            region->length, region->address, name);
-  } else if (ret != BLISP_OK) {
-    fprintf(stderr, "Failed to verify the %s at 0x%08" PRIx32 ", ret: %d\n",
-            name, region->address, ret);
-  }
-  return ret;
+  return program_region(device, "boot header", (const uint8_t*)&header,
+                        &layout->header, NULL);
 }
 
 blisp_return_t blisp_flash_firmware(void) {
@@ -292,65 +266,24 @@ blisp_return_t blisp_flash_firmware(void) {
   if (ret != BLISP_OK) {
     goto exit2;
   }
-  generated_header_t generated_header;
   if (layout.generated_header != BOOT_HEADER_NONE) {
     if (layout.payload.address < device.sector_size_bytes) {
       fprintf(stderr, "Boot header and firmware share an erase sector.\n");
       ret = BLISP_ERR_FLASH_CONFIG;
       goto exit2;
     }
-    ret = write_generated_header(&device, &layout, &generated_header);
+    ret = write_generated_header(&device, &layout);
     if (ret != BLISP_OK) {
       goto exit2;
     }
   }
-  // Now that optional boot header is done, we clear out the flash for the new
-  // firmware; and flash it in.
 
-  printf("Erasing flash for firmware, this might take a while...\n");
-  ret = erase_region(&device, &layout.payload);
+  ret = program_region(&device, "firmware", parsed_file.payload,
+                       &layout.payload, blisp_common_progress_callback);
   if (ret != BLISP_OK) {
     goto exit2;
   }
-
-  printf("Flashing the firmware %" PRIu32 " bytes @ 0x%08" PRIx32 "...\n",
-         layout.payload.length, layout.payload.address);
-  struct blisp_easy_transport data_transport =
-      blisp_easy_transport_new_from_memory(parsed_file.payload,
-                                           layout.payload.length);
-
-  ret = blisp_easy_flash_write(&device, &data_transport, layout.payload.address,
-                               layout.payload.length,
-                               blisp_common_progress_callback);
-
-  if (ret != BLISP_OK) {
-    fprintf(stderr, "Failed to write app to flash.\n");
-    goto exit2;
-  }
-
-  printf("Checking program...\n");
-  ret = blisp_device_program_check(&device);
-  if (ret != BLISP_OK) {
-    fprintf(stderr, "Failed to check program.\n");
-    goto exit2;
-  }
-  printf("Program OK!\n");
-
-  if (device.chip->xip_sha256_available) {
-    if (layout.generated_header != BOOT_HEADER_NONE) {
-      ret = verify_region(&device, "boot header",
-                          (const uint8_t*)&generated_header, &layout.header);
-      if (ret != BLISP_OK) {
-        goto exit2;
-      }
-    }
-    ret = verify_region(&device, "firmware", parsed_file.payload,
-                        &layout.payload);
-    if (ret != BLISP_OK) {
-      goto exit2;
-    }
-    printf("Verification OK!\n");
-  }
+  puts(device.chip->xip_sha256_available ? "Verification OK!" : "Program OK!");
 
   if (reset->count > 0) {
     printf("Resetting the chip.\n");
