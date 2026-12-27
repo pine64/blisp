@@ -22,6 +22,7 @@ struct blisp_chip blisp_chip_bl70x = {
     .default_xtal = "32m",
     .handshake_byte_multiplier = 0.003f,
     .load_eflash_loader = blisp_chip_bl70x_get_eflash_loader,
-    .tcm_address = 0x22010000
+    .tcm_address = 0x22010000,
+    .flash_map_address = 0x23000000
 };
 
