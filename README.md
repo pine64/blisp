@@ -4,6 +4,7 @@
 [![GitHub release](https://img.shields.io/github/v/release/pine64/blisp?color=5791ac)](https://github.com/pine64/blisp/releases/tag/v0.0.5)
 
 <img src="./img/Gradient-white-blue-03.png" align="left" width="60" > <br clear="left" />
+
 # BLISP
 
 Bouffalo Labs ISP (in-system-programming) tool & library: an open source tool to flash Bouffalo RISC-V MCUs.
@@ -12,15 +13,19 @@ Bouffalo Labs ISP (in-system-programming) tool & library: an open source tool to
 <br>
 
 ## Supported MCUs
+
 - [x] `bl60x` - BL602 / BL604 / TG7100C / LF686 / LF688
 - [x] `bl70x` - BL702 / BL704 / BL706
+- [ ] `bl808` - BL808 (experimental)
 <br>
 
 ## Supported Devices
- | System  | <img width="15" src="img/win32.png" /> Windows | <img width="15" src="https://cdn.simpleicons.org/Apple/5791ac" /> MacOS| <img width="17" src="https://cdn.simpleicons.org/Linux/5791ac" /> Linux| <img width="15" src="https://cdn.simpleicons.org/Freebsd/5791ac" /> FreeBSD |
- | :-----: | :------: | :------: | :------: | :------: |
- | Pinecil V2  |<img width="22" src="https://cdn.simpleicons.org/cachet/5791ac" />|<img width="22" src="https://cdn.simpleicons.org/cachet/5791ac" />| <img width="22" src="https://cdn.simpleicons.org/cachet/5791ac" />| <img width="22" src="https://cdn.simpleicons.org/cachet/5791ac" /> |
- | Pinecone  |<img width="22" src="https://cdn.simpleicons.org/cachet/5791ac" />|<img width="22" src="https://cdn.simpleicons.org/cachet/5791ac" />|<img width="22" src="https://cdn.simpleicons.org/cachet/5791ac" />| <img width="22" src="https://cdn.simpleicons.org/cachet/5791ac" /> |
+
+|   System   |           <img width="15" src="img/win32.png" /> Windows           | <img width="15" src="https://cdn.simpleicons.org/Apple/5791ac" /> MacOS | <img width="17" src="https://cdn.simpleicons.org/Linux/5791ac" /> Linux | <img width="15" src="https://cdn.simpleicons.org/Freebsd/5791ac" /> FreeBSD |
+| :--------: | :----------------------------------------------------------------: | :---------------------------------------------------------------------: | :---------------------------------------------------------------------: | :-------------------------------------------------------------------------: |
+| Pinecil V2 | <img width="22" src="https://cdn.simpleicons.org/cachet/5791ac" /> |   <img width="22" src="https://cdn.simpleicons.org/cachet/5791ac" />    |   <img width="22" src="https://cdn.simpleicons.org/cachet/5791ac" />    |     <img width="22" src="https://cdn.simpleicons.org/cachet/5791ac" />      |
+|  Pinecone  | <img width="22" src="https://cdn.simpleicons.org/cachet/5791ac" /> |   <img width="22" src="https://cdn.simpleicons.org/cachet/5791ac" />    |   <img width="22" src="https://cdn.simpleicons.org/cachet/5791ac" />    |     <img width="22" src="https://cdn.simpleicons.org/cachet/5791ac" />      |
+
  <br>
 
 ## How to update Pinecil V2
@@ -58,6 +63,7 @@ cmake --build .
 For building against preinstalled system libraries of the used vendor
 libraries (e.g. for use by system maintainers), additionally define
 `BLISP_USE_SYSTEM_LIBRARIES`, e.g. using following commands:
+
 ```bash
 mkdir build && cd build
 cmake -DBLISP_USE_SYSTEM_LIBRARIES=ON -DBLISP_BUILD_CLI=ON ..
@@ -71,9 +77,9 @@ cmake --build .
 For BL70X, BL61X, BL808 and BL606P, connected via USB, you can use following command, which will auto-detect serial port on Windows:
 
 ```bash
-.\blisp.exe write --chip=bl70x --reset .\name_of_firmware.bin
+./blisp write --chip=bl70x --reset .\name_of_firmware.bin
 or
-.\blisp.exe write -c bl70x --reset .\name_of_firmware.bin
+./blisp write -c bl70x --reset .\name_of_firmware.bin
 ```
 
 For BL60X, you need to specify also the serial port path:
@@ -82,18 +88,29 @@ For BL60X, you need to specify also the serial port path:
 blisp write --chip bl60x --reset -p /dev/ttyUSB0 name_of_firmware.bin
 ```
 
+To read flash contents back to a file:
+
+```bash
+blisp read --chip bl808 -p /dev/ttyUSB0 --start 0x0 --length 0x100000 flash.bin
+```
+
+On the BL808 the flash is detected by its JEDEC ID. If the built-in settings do
+not suit it, pass a Bouffalo flash config file (as found in `utils/flash` of
+Flash Cube) to `write`, `iot` or `read` with `--flash-config <file>`.
+
 If you wish to see additional debugging, set the environmental
 variable LIBSERIALPORT_DEBUG before running. You can either export this
 in your shell or change it for a single run via
 
 ```bash
-  LIBSERIALPORT_DEBUG=y ./a.out write -c bl70x -p /dev/tty.usbmodem0000000200001
+  LIBSERIALPORT_DEBUG=y blisp write -c bl70x -p /dev/tty.usbmodem0000000200001
 ```
 
 Because this is done at the lowest level of serial communication, the
 displays aren't packet-aware or know about the chip's command set or such.
 This is really only useful for debugging systems-level issues withing
 the device or blisp itself.
+
 ## Running unit tests
 
 ```shell
@@ -111,11 +128,12 @@ find . -type f -executable -iname "*_test" -print
 Depending on your current system security settings, modern versions of macOS requires all software to be notarised before you are able to execute it. This is specially true for software that is downloaded directly from the internet.
 
 If that is the case, you will get an error that looks like the following:
+
 > **“blisp” cannot be opened because the developer cannot be verified.**
 >
 > macOS cannot verify that this app is free from malware.
 
-In that case, you will need to remove the *quarantine* flag that macOS adds to the executable. After that you should be able to run **blisp** as normal.
+In that case, you will need to remove the _quarantine_ flag that macOS adds to the executable. After that you should be able to run **blisp** as normal.
 
 ```bash
 xattr -d com.apple.quarantine blisp

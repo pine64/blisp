@@ -14,7 +14,6 @@ extern "C" {
 typedef struct {
   uint32_t address;  // Offset into flash
   uint32_t length;   // In bytes, never 0
-  uint32_t erase_end;  // Inclusive end address
 } flash_region_t;
 
 typedef enum {

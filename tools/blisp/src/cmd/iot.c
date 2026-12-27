@@ -82,51 +82,17 @@ static blisp_return_t run_iot(void) {
     goto done;
   }
 
-  printf("Erasing the area, this might take a while...\n");
-  ret = blisp_device_flash_erase(&device, flash_location,
-                                 flash_location + data_size - 1);
-  if (ret != BLISP_OK) {
-    fprintf(stderr, "Failed to erase, ret: %d\n", ret);
-    goto done;
-  }
-
   printf("Writing the data...\n");
-  struct blisp_easy_transport data_transport =
-      blisp_easy_transport_new_from_memory(data, data_size);
-
-  ret = blisp_easy_flash_write(&device, &data_transport, flash_location,
-                               data_size, blisp_common_progress_callback);
+  ret = blisp_easy_flash_program(&device, data, flash_location, data_size,
+                                 blisp_common_progress_callback);
   if (ret != BLISP_OK) {
-    fprintf(stderr, "Failed to write data to flash, ret: %d\n", ret);
+    fprintf(stderr,
+            "Failed to write %" PRIu32
+            " bytes of \"%s\" to flash at 0x%08" PRIx32 ", ret: %d\n",
+            data_size, single_download->filename[0], flash_location, ret);
     goto done;
   }
-
-  printf("Checking program...\n");
-  ret = blisp_device_program_check(&device);
-  if (ret != BLISP_OK) {
-    fprintf(stderr, "Failed to check program, ret: %d\n", ret);
-    goto done;
-  }
-  printf("Program OK!\n");
-
-  if (device.chip->xip_sha256_available) {
-    printf("Verifying the flash contents...\n");
-    ret = blisp_easy_flash_verify(&device, data, flash_location, data_size);
-    if (ret == BLISP_ERR_VERIFY_FAILED) {
-      fprintf(stderr,
-              "Verification failed, flash at 0x%08" PRIx32
-              " differs from \"%s\".\n",
-              flash_location, single_download->filename[0]);
-      goto done;
-    } else if (ret != BLISP_OK) {
-      fprintf(stderr,
-              "Failed to verify %" PRIu32 " bytes of flash at 0x%08" PRIx32
-              ", ret: %d\n",
-              data_size, flash_location, ret);
-      goto done;
-    }
-    printf("Verify OK!\n");
-  }
+  puts(device.chip->xip_sha256_available ? "Verify OK!" : "Program OK!");
 
   if (reset->count > 0) {
     printf("Resetting the chip.\n");

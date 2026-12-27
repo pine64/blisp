@@ -50,14 +50,12 @@ class FlashLayout : public ::testing::Test {
   void expect_payload(uint32_t address, uint32_t length) {
     EXPECT_EQ(layout.payload.address, address);
     EXPECT_EQ(layout.payload.length, length);
-    EXPECT_EQ(layout.payload.erase_end, address + length - 1);
   }
 
   void expect_header(boot_header_type_t type, uint32_t length) {
     EXPECT_EQ(layout.generated_header, type);
     EXPECT_EQ(layout.header.address, 0u);
     EXPECT_EQ(layout.header.length, length);
-    EXPECT_EQ(layout.header.erase_end, length - 1);
   }
 
   flash_layout_t layout = {};
