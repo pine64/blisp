@@ -13,6 +13,8 @@
 extern "C" {
 #endif
 
+// Returns 0 on success or a negative parser error. The caller frees *payload,
+// which is NULL on error or for an empty file.
 int bin_file_parse(const char* file_path_on_disk,
                    uint8_t** payload,
                    size_t* payload_length,

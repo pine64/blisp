@@ -12,6 +12,8 @@ static constexpr size_t kHeaderSize = 4;
 static constexpr size_t kUsbPacketSize = 32;
 static constexpr uint32_t kBaudRate = 460800;
 
+uint64_t fake_time_ms = 0;
+
 static FakeSerialPort& fake(struct sp_port* port) {
   return *reinterpret_cast<FakeSerialPort*>(port);
 }
@@ -50,6 +52,10 @@ struct blisp_device open_fake_device(FakeSerialPort& port,
 
 extern "C" {
 
+void fake_sleep_ms(int milliseconds) {
+  fake_time_ms += static_cast<uint64_t>(milliseconds);
+}
+
 enum sp_return sp_blocking_write(struct sp_port* port,
                                  const void* buf,
                                  size_t count,
@@ -63,6 +69,11 @@ enum sp_return sp_blocking_write(struct sp_port* port,
     if (fake(port).on_command) {
       fake(port).queue(fake(port).on_command(command));
     }
+  } else {
+    fake(port).other_writes.emplace_back(bytes, bytes + count);
+    if (count > 0 && bytes[0] == 'U' && fake(port).on_handshake) {
+      fake(port).queue(fake(port).on_handshake());
+    }
   }
   return static_cast<enum sp_return>(count);
 }
@@ -74,6 +85,9 @@ enum sp_return sp_blocking_read(struct sp_port* port,
   FakeSerialPort& self = fake(port);
   self.read_timeouts_ms.push_back(timeout_ms);
   size_t available = std::min(count, self.rx.size());
+  if (available < count) {
+    fake_time_ms += timeout_ms;
+  }
   std::copy_n(self.rx.begin(), available, static_cast<uint8_t*>(buf));
   self.rx.erase(self.rx.begin(), self.rx.begin() + available);
   return static_cast<enum sp_return>(available);
@@ -83,7 +97,9 @@ enum sp_return sp_blocking_read_next(struct sp_port* port,
                                      void* buf,
                                      size_t count,
                                      unsigned int timeout_ms) {
-  return sp_blocking_read(port, buf, std::min(count, kUsbPacketSize),
+  size_t available = std::min(fake(port).rx.size(), kUsbPacketSize);
+  return sp_blocking_read(port, buf,
+                          std::min(count, std::max<size_t>(available, 1)),
                           timeout_ms);
 }
 

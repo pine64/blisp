@@ -1,15 +1,18 @@
-#include <stdio.h>
+#include "bin_file.h"
 #include "parse_file.h"
 
 int bin_file_parse(const char* file_path_on_disk,
                    uint8_t** payload,
                    size_t* payload_length,
                    size_t* payload_address) {
-  // Bin files a dumb so we cant do any fancy logic
-  *payload_address = 0;  // We cant know otherwise
-  ssize_t len = get_file_contents(file_path_on_disk, payload);
-  if (len > 0) {
-    *payload_length = len;
+  *payload_address = 0;  // Raw binaries have no embedded address.
+  *payload_length = 0;
+  // Flash addresses are 32-bit, so a larger image can never fit.
+  ssize_t len =
+      get_file_contents_bounded(file_path_on_disk, payload, UINT32_MAX);
+  if (len < 0) {
+    return (int)len;
   }
-  return len;
+  *payload_length = (size_t)len;
+  return 0;
 }

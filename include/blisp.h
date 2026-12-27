@@ -19,9 +19,15 @@ struct blisp_device {
   uint32_t serial_timeout; // in ms
   bool is_usb;
   uint32_t current_baud_rate;
-  uint8_t rx_buffer[5000];  // TODO:
+  uint8_t rx_buffer[5000];
   uint8_t tx_buffer[5000];
   uint16_t error_code;
+  uint32_t sector_size_bytes;
+  uint16_t page_size_bytes;
+  uint16_t sector_erase_ms;
+  uint32_t chip_erase_ms;
+  // Exclusive address limit: 2^32 before a JEDEC capacity is available.
+  uint64_t flash_limit_bytes;
 };
 
 struct blisp_boot_info {
@@ -55,6 +61,18 @@ blisp_return_t blisp_device_write_memory(struct blisp_device* device,
                                          bool wait_for_res);
 blisp_return_t blisp_device_check_image(struct blisp_device* device);
 blisp_return_t blisp_device_run_image(struct blisp_device* device);
+#define BLISP_JEDEC_ID_SIZE 3
+// Read the JEDEC ID and update the address limit for known capacity codes.
+// A blank ID returns BLISP_ERR_DEVICE_NOT_FOUND.
+blisp_return_t blisp_device_read_jedec_id(
+    struct blisp_device* device,
+    uint8_t jedec_id[BLISP_JEDEC_ID_SIZE]);
+
+// Reject empty ranges and addresses outside the flash before starting I/O.
+blisp_return_t blisp_check_flash_range(const struct blisp_device* device,
+                                       uint32_t address,
+                                       uint64_t size_bytes);
+
 blisp_return_t blisp_device_flash_erase(struct blisp_device* device,
                                         uint32_t start_address,
                                         uint32_t end_address);
@@ -64,6 +82,31 @@ blisp_return_t blisp_device_flash_write(struct blisp_device* device,
                                         uint8_t* payload,
                                         uint32_t payload_size);
 
+/**
+ * Read one flash packet at byte offset `start_address` into `buffer`.
+ * On success, advance by `*bytes_read`, not `buffer_size`: both blisp and
+ * the loader may limit the transfer.
+ */
+blisp_return_t blisp_device_flash_read(struct blisp_device* device,
+                                       uint32_t start_address,
+                                       uint8_t* buffer,
+                                       uint32_t buffer_size,
+                                       uint32_t* bytes_read);
+
+#define BLISP_SHA256_SIZE 32
+/**
+ * Request the XIP SHA-256 digest of `length` bytes at flash offset
+ * `start_address`. Returns BLISP_ERR_NOT_IMPLEMENTED if unsupported.
+ */
+blisp_return_t blisp_device_flash_xip_sha256(struct blisp_device* device,
+                                             uint32_t start_address,
+                                             uint32_t length,
+                                             uint8_t digest[BLISP_SHA256_SIZE]);
+
+/**
+ * Check the loader's write status since the last erase. BLISP_OK does not
+ * verify flash contents; use blisp_easy_flash_verify for that.
+ */
 blisp_return_t blisp_device_program_check(struct blisp_device* device);
 // Reset may interrupt the reply. A complete NACK returns BLISP_ERR_CHIP_ERR.
 blisp_return_t blisp_device_reset(struct blisp_device* device);
@@ -71,6 +114,5 @@ void blisp_device_close(struct blisp_device* device);
 
 blisp_return_t bl808_load_clock_para(struct blisp_device* device,
                                      bool irq_en, uint32_t baudrate);
-blisp_return_t bl808_load_flash_para(struct blisp_device* device);
 
 #endif

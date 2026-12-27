@@ -1,4 +1,5 @@
 #include "hex_file.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,14 +25,18 @@ static int hex_byte_to_int(const char* str) {
   return (high << 4) | low;
 }
 
+// Intel HEX permits a byte at UINT32_MAX, so the exclusive end needs 33 bits.
+typedef struct {
+  uint32_t start;
+  uint64_t end;
+  uint8_t* data;
+} hex_image_t;
+
 // Parse a single Intel HEX line into the record type and data
 // Returns: Record Type on success, negative error code on failure
 static int parse_hex_line(const char* line,
-                          uint8_t* data_buffer,
-                          uint32_t* address,
                           uint32_t* base_address,
-                          uint32_t* max_address,
-                          uint32_t min_address) {
+                          hex_image_t* image) {
   size_t len = strlen(line);
 
   // Line must start with ':' and have at least 11 characters (:BBAAAATTCC)
@@ -83,25 +88,27 @@ static int parse_hex_line(const char* line,
   // Process the record based on record type
   switch (record_type) {
     case HEX_RECORD_DATA: {
-      uint32_t absolute_address = *base_address + record_address;
-      *address = absolute_address;
+      if (byte_count == 0)
+        break;
+      uint64_t start = (uint64_t)*base_address + record_address;
+      uint64_t end = start + byte_count;
+      if (end > (uint64_t)UINT32_MAX + 1)
+        return HEX_PARSE_ERROR_TOO_LARGE;
 
-      // Update max address if this data extends beyond current max
-      if (absolute_address + byte_count > *max_address) {
-        *max_address = absolute_address + byte_count;
+      if (!image->data) {
+        if (start < image->start)
+          image->start = (uint32_t)start;
+        if (end > image->end)
+          image->end = end;
+        break;
       }
 
-      // Parse data bytes
+      // The file may have changed since the sizing pass.
+      if (start < image->start || end > image->end)
+        return HEX_PARSE_ERROR_TOO_LARGE;
+      size_t offset = (size_t)(start - image->start);
       for (int i = 0; i < byte_count; i++) {
-        int value = hex_byte_to_int(line + 9 + i * 2);
-        if (value < 0)
-          return HEX_PARSE_ERROR_INVALID_FORMAT;
-
-        // Make sure we don't write outside our buffer
-        if (data_buffer != NULL) {
-          size_t buf_offset = absolute_address - min_address + i;
-          data_buffer[buf_offset] = value;
-        }
+        image->data[offset + i] = (uint8_t)hex_byte_to_int(line + 9 + i * 2);
       }
       break;
     }
@@ -111,26 +118,18 @@ static int parse_hex_line(const char* line,
       break;
 
     case HEX_RECORD_EXTENDED_SEGMENT:
-      // Set segment base address (offset = value * 16)
+    case HEX_RECORD_EXTENDED_LINEAR: {
       if (byte_count != 2)
         return HEX_PARSE_ERROR_INVALID_FORMAT;
       int value_high = hex_byte_to_int(line + 9);
       int value_low = hex_byte_to_int(line + 11);
       if (value_high < 0 || value_low < 0)
         return HEX_PARSE_ERROR_INVALID_FORMAT;
-      *base_address = ((value_high << 8) | value_low) << 4;
+      uint32_t value = ((uint32_t)value_high << 8) | (uint32_t)value_low;
+      int shift = record_type == HEX_RECORD_EXTENDED_LINEAR ? 16 : 4;
+      *base_address = value << shift;
       break;
-
-    case HEX_RECORD_EXTENDED_LINEAR:
-      // Set high-order 16 bits of address
-      if (byte_count != 2)
-        return HEX_PARSE_ERROR_INVALID_FORMAT;
-      value_high = hex_byte_to_int(line + 9);
-      value_low = hex_byte_to_int(line + 11);
-      if (value_high < 0 || value_low < 0)
-        return HEX_PARSE_ERROR_INVALID_FORMAT;
-      *base_address = ((value_high << 8) | value_low) << 16;
-      break;
+    }
 
     case HEX_RECORD_START_LINEAR:
       // Start linear address - store as a potential entry point
@@ -148,114 +147,67 @@ static int parse_hex_line(const char* line,
   return record_type;
 }
 
+static int parse_records(FILE* file, hex_image_t* image) {
+  // Fixed fields, up to 255 encoded bytes, CRLF and terminator.
+  char line[11 + 2 * UINT8_MAX + 3];
+  uint32_t base_address = 0;
+  while (fgets(line, sizeof(line), file)) {
+    size_t len = strlen(line);
+    // Trim trailing newline and carriage return
+    while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
+      line[--len] = 0;
+    }
+    if (len == 0 || line[0] != ':')
+      continue;
+
+    int result = parse_hex_line(line, &base_address, image);
+    if (result < 0)
+      return result;
+    if (result == HEX_RECORD_EOF)
+      break;
+  }
+  return ferror(file) ? HEX_PARSE_ERROR_INVALID_FORMAT : 0;
+}
+
 int hex_file_parse(const char* file_path_on_disk,
                    uint8_t** payload,
                    size_t* payload_length,
                    size_t* payload_address) {
+  *payload = NULL;
   FILE* file = fopen(file_path_on_disk, "r");
   if (!file) {
     fprintf(stderr, "Could not open file %s for reading\n", file_path_on_disk);
     return PARSED_ERROR_CANT_OPEN_FILE;
   }
 
-  // First pass: Find start and end addresses, and thus size of the payload
-  char line[512];
-  uint32_t base_address = 0;
-  uint32_t address = 0;
-  uint32_t min_address = 0xFFFFFFFF;
-  uint32_t max_address = 0;
-  bool found_data = false;
-
-  // First pass to determine memory range
-  while (fgets(line, sizeof(line), file)) {
-    size_t len = strlen(line);
-    // Trim trailing newline and carriage return
-    while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
-      line[--len] = 0;
-    }
-    if (len == 0 || line[0] != ':')
-      continue;
-
-    int result =
-        parse_hex_line(line, NULL, &address, &base_address, &max_address, 0);
-    if (result < 0) {
-      fclose(file);
-      return result;
-    }
-
-    // Check if this is a data record (type 0)
-    if (result == HEX_RECORD_DATA) {
-      found_data = true;
-      if (address < min_address) {
-        min_address = address;
-      }
-    }
-
-    // If we hit EOF record, we're done
-    if (result == HEX_RECORD_EOF) {
-      break;
-    }
-  }
-
-  // If no data was found, return error
-  if (!found_data) {
+  hex_image_t image = {UINT32_MAX, 0, NULL};
+  int result = parse_records(file, &image);
+  if (result < 0 || image.end == 0 || fseek(file, 0, SEEK_SET) != 0) {
     fclose(file);
-    return HEX_PARSE_ERROR_INVALID_FORMAT;
+    return result < 0 ? result : HEX_PARSE_ERROR_INVALID_FORMAT;
   }
 
-  // Calculate payload size
-  size_t size = max_address - min_address;
-  if (size > (1024 * 1024 * 128)) {  // Limit to 128 MB
+  const uint64_t max_payload_bytes = 128 * 1024 * 1024;
+  uint64_t size = image.end - image.start;
+  if (size > max_payload_bytes || size > SIZE_MAX) {
     fclose(file);
     return HEX_PARSE_ERROR_TOO_LARGE;
   }
-  // Allocate memory for the payload
-  *payload = (uint8_t*)calloc(size, sizeof(uint8_t));
-  if (!*payload) {
+  image.data = calloc((size_t)size, sizeof(uint8_t));
+  if (!image.data) {
     fclose(file);
     return -1;
   }
 
-  // Clear the memory to ensure all bytes are initialized
-  memset(*payload, 0, size);
-
-  // Second pass: actually parse the data and fill out the buffer with the data
-  rewind(file);
-  base_address = 0;
-
-  while (fgets(line, sizeof(line), file)) {
-    size_t len = strlen(line);
-    // Trim trailing newline and carriage return
-    while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
-      line[--len] = 0;
-    }
-    if (len == 0 || line[0] != ':')
-      continue;
-
-    // When parsing for real, data is written to the payload buffer
-    // with addresses relative to min_address
-    uint32_t dummy_max = 0;
-
-    int result = parse_hex_line(line, *payload, &address, &base_address,
-                                &dummy_max, min_address);
-    if (result < 0) {
-      free(*payload);
-      *payload = NULL;
-      fclose(file);
-      return result;
-    }
-
-    // If we hit EOF record, we're done
-    if (result == HEX_RECORD_EOF) {
-      break;
-    }
-  }
-
+  result = parse_records(file, &image);
   fclose(file);
-
-  // Set output parameters
-  *payload_length = size;
-  *payload_address = min_address;
+  if (result < 0) {
+    free(image.data);
+    return result;
+  }
+  *payload = image.data;
+  *payload_length = (size_t)size;
+  *payload_address = image.start;
 
   return 0;
 }

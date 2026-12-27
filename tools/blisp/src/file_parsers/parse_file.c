@@ -10,8 +10,9 @@ const char* get_filename_ext(const char* filename) {
     return "";
   return dot + 1;
 }
-#define FLASH_MAP_ADDR 0x23000000
+
 int parse_firmware_file(const char* file_path_on_disk,
+                        uint32_t flash_map_address,
                         parsed_firmware_file_t* parsed_results) {
   // Switchcase on the extension of the file
   const char* ext = get_filename_ext(file_path_on_disk);
@@ -38,12 +39,10 @@ int parse_firmware_file(const char* file_path_on_disk,
 
   // Normalise address, some builds will base the firmware at flash start but
   // for the flasher we use 0 base (i.e. offsets into flash)
-  if (parsed_results->payload_address >= FLASH_MAP_ADDR) {
-    parsed_results->payload_address -= FLASH_MAP_ADDR;
+  parsed_results->file_address = parsed_results->payload_address;
+  if (parsed_results->payload_address >= flash_map_address) {
+    parsed_results->payload_address -= flash_map_address;
   }
-  // If the firmware starts at "0" we need to pre-pend a boot sector later on
-
-  parsed_results->needs_boot_struct = parsed_results->payload_address == 0;
 
   return res;
 }
