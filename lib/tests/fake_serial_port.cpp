@@ -52,6 +52,10 @@ struct blisp_device open_fake_device(FakeSerialPort& port,
 
 extern "C" {
 
+uint64_t fake_monotonic_ms(void) {
+  return fake_time_ms;
+}
+
 void fake_sleep_ms(int milliseconds) {
   fake_time_ms += static_cast<uint64_t>(milliseconds);
 }
@@ -145,6 +149,10 @@ enum sp_return sp_list_ports(struct sp_port***) {
 }
 
 void sp_free_port_list(struct sp_port**) {}
+
+char* sp_get_port_description(const struct sp_port*) {
+  return nullptr;
+}
 
 char* sp_get_port_name(const struct sp_port*) {
   return nullptr;
