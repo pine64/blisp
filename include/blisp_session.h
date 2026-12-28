@@ -71,6 +71,8 @@ blisp_return_t blisp_session_get_info(const struct blisp_session* session,
 /**
  * `*verified` reports whether the chip's SHA-256 of the flash matched the
  * data. It is set only on success. False means the chip cannot hash its flash.
+ *
+ * If `on_data` returns false, the result is BLISP_EASY_ERR_TRANSPORT_ERROR.
  */
 blisp_return_t blisp_session_read(struct blisp_session* session,
                                   uint32_t address,
@@ -98,6 +100,7 @@ blisp_return_t blisp_session_erase_range(struct blisp_session* session,
                                          uint32_t address,
                                          uint32_t length_bytes);
 blisp_return_t blisp_session_erase_chip(struct blisp_session* session);
+// Success ends the prepared state, as the chip leaves its flash loader.
 blisp_return_t blisp_session_reset(struct blisp_session* session);
 
 // The code from the chip's last error reply, or zero if it sent none.
