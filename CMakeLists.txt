@@ -12,6 +12,7 @@ option(COMPILE_TESTS "Compile the tests" OFF)
 # Library sources without libserialport, which lib/tests replaces with a fake
 set(BLISP_CORE_SOURCES
         ${CMAKE_SOURCE_DIR}/lib/blisp.c
+        ${CMAKE_SOURCE_DIR}/lib/blisp_context.c
         ${CMAKE_SOURCE_DIR}/lib/blisp_easy.c
         ${CMAKE_SOURCE_DIR}/lib/blisp_firmware.c
         ${CMAKE_SOURCE_DIR}/lib/blisp_flash_info.c

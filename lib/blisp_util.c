@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
-#include <stdarg.h>
+#include <stddef.h>
 #include <stdint.h>
-#include <stdio.h>
 
 #ifdef WIN32
 #  include <windows.h>
@@ -10,24 +9,6 @@
 #endif
 
 #include "blisp_util.h"
-
-void blisp_dlog(const char* format, ...)
-{
-  fflush(stdout);
-  va_list args;
-  va_start(args, format);
-  vfprintf(stderr, format, args);
-  va_end(args);
-  fputc('\n', stderr);
-}
-
-void blisp_dlog_no_nl(const char* format, ...) {
-  fflush(stdout);
-  va_list args;
-  va_start(args, format);
-  vfprintf(stderr, format, args);
-  va_end(args);
-}
 
 void sleep_ms(int milliseconds) {
 #ifdef WIN32
