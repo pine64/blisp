@@ -39,7 +39,8 @@ struct FakeSerialPort {
   std::function<Bytes()> on_starved_read;
   // Arrives after the flush that follows a UART sync write.
   Bytes handshake_reply;
-  int open_count = 0;
+  int open_count = 0;  // Opened and not yet closed
+  int times_opened = 0;
 
   void queue(const Bytes& bytes) { rx.insert(rx.end(), bytes.begin(), bytes.end()); }
 };
@@ -61,6 +62,9 @@ extern std::vector<FakeListedPort> fake_listed_ports;
 extern int fake_list_result;
 // Port lists handed out and not yet freed
 extern int fake_open_list_count;
+
+// List the "usb-isp" port, for tests that let blisp find it.
+void fake_list_usb_bootloader();
 
 // 'OK' status without a payload
 Bytes ok_response();

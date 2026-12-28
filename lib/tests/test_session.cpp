@@ -6,42 +6,14 @@
 #include <string>
 #include <tuple>
 #include <utility>
-#include "fake_serial_port.h"
+#include "fake_chip.h"
 
 extern "C" {
 #include <libserialport.h>
 #include "blisp_context.h"
 #include "blisp_session.h"
-#include "blisp_sha256.h"
 #include "blisp_struct.h"
 }
-
-// Command IDs, payloads and replies in this file come from the Bouffalo SDK,
-// examples/boot2_isp/bflb_eflash_loader_cmds.{c,h}, not from blisp.
-static constexpr uint8_t kGetBootInfo = 0x10;
-static constexpr uint8_t kLoadBootHeader = 0x11;
-static constexpr uint8_t kLoadSegmentHeader = 0x17;
-static constexpr uint8_t kLoadSegmentData = 0x18;
-static constexpr uint8_t kCheckImage = 0x19;
-static constexpr uint8_t kRunImage = 0x1A;
-static constexpr uint8_t kReset = 0x21;
-static constexpr uint8_t kSetClock = 0x22;
-static constexpr uint8_t kFlashErase = 0x30;
-static constexpr uint8_t kFlashWrite = 0x31;
-static constexpr uint8_t kFlashRead = 0x32;
-static constexpr uint8_t kReadJedecId = 0x36;
-static constexpr uint8_t kFlashWriteCheck = 0x3A;
-static constexpr uint8_t kSetFlashPara = 0x3B;
-static constexpr uint8_t kChipErase = 0x3C;
-static constexpr uint8_t kXipReadSha = 0x3E;
-static constexpr uint8_t kMemoryWrite = 0x50;
-static constexpr uint8_t kXipReadStart = 0x60;
-static constexpr uint8_t kXipReadFinish = 0x61;
-
-static constexpr uint16_t kChipError = 0x0103;
-static constexpr uint32_t kSectorSize = 0x1000;
-static constexpr uint32_t kBlockSize = 0x10000;
-static constexpr uint32_t kFlashSize = 0x100000;
 
 // Session tests need only these parts of blisp_firmware.h. Defining them here
 // keeps the linker from using the library's parser.
@@ -84,138 +56,6 @@ blisp_return_t blisp_flash_config_parse(const char* name,
   return config_parse_result;
 }
 }
-
-// A BootROM or flash loader behind a fake serial port.
-struct FakeChip {
-  enum class State { kUnsynced, kRom, kLoaderUnsynced, kLoader };
-
-  FakeChip(FakeSerialPort& serial_port, enum blisp_chip_type chip_type)
-      : port(serial_port), type(chip_type) {
-    port.on_handshake = [this] { return handshake(); };
-    port.on_command = [this](const SentCommand& command) {
-      Bytes reply = run(command);
-      if (on_command) {
-        on_command(command, reply);
-      }
-      return reply;
-    };
-  }
-
-  Bytes handshake() {
-    handshake_count++;
-    if (ignore_handshake) {
-      return {};
-    }
-    if (state == State::kUnsynced) {
-      state = State::kRom;
-    } else if (state == State::kLoaderUnsynced) {
-      state = State::kLoader;
-    }
-    return ok_response();
-  }
-
-  // bflb_bootrom_cmd_get_bootinfo: version and 20 bytes of OTP data. Values
-  // from Flash Cube User Guide section 5. A loader reports 255.255.255.255.
-  Bytes boot_info() const {
-    Bytes info = {0x01, 0x00, 0x16, 0x06, 0x00, 0x00, 0x01, 0x00,
-                  0x27, 0x92, 0x80, 0x01, 0x5e, 0x64, 0xde, 0x05,
-                  0xb9, 0x18, 0x19, 0x00, 0x0f, 0x75, 0x80, 0x10};
-    if (state == State::kLoader) {
-      std::fill_n(info.begin(), 4, 0xFF);
-    }
-    return info;
-  }
-
-  Bytes run(const SentCommand& command) {
-    if (state == State::kUnsynced || state == State::kLoaderUnsynced) {
-      return {};
-    }
-    const Bytes& payload = command.payload;
-    switch (command.id) {
-      case kGetBootInfo:
-        return ok_response(boot_info());
-      case kLoadSegmentHeader:
-        return ok_response(payload);
-      case kLoadSegmentData:
-        uploaded.insert(uploaded.end(), payload.begin(), payload.end());
-        return ok_response();
-      case kRunImage:
-        state = State::kLoaderUnsynced;
-        return ok_response();
-      case kMemoryWrite:
-        // blisp starts the BL70x loader with a system reset, which cannot
-        // acknowledge.
-        if (type == BLISP_CHIP_BL70X && read_u32(payload, 0) == 0x40000018) {
-          state = State::kLoaderUnsynced;
-          return {};
-        }
-        return ok_response();
-      case kReadJedecId:
-        return ok_response(jedec_reply);
-      case kFlashErase:
-        erase(read_u32(payload, 0), read_u32(payload, 4));
-        return ok_response();
-      case kFlashWrite:
-        for (size_t i = 4; i < payload.size(); i++) {
-          flash.at(read_u32(payload, 0) + i - 4) &= payload[i];
-        }
-        return ok_response();
-      case kFlashRead: {
-        auto start = flash.begin() + read_u32(payload, 0);
-        return ok_response(Bytes(start, start + read_u32(payload, 4)));
-      }
-      case kXipReadSha: {
-        Bytes digest(BLISP_SHA256_SIZE);
-        blisp_sha256_calculate(&flash.at(read_u32(payload, 0)),
-                               read_u32(payload, 4), digest.data());
-        return ok_response(digest);
-      }
-      default:
-        return ok_response();
-    }
-  }
-
-  // The end address is inclusive.
-  void erase(uint32_t start, uint32_t end) {
-    erased.emplace_back(start, end);
-    size_t limit = std::min<size_t>(
-        flash.size(), (size_t{end} / kSectorSize + 1) * kSectorSize);
-    for (size_t i = start / kSectorSize * kSectorSize; i < limit; i++) {
-      flash[i] = 0xFF;
-    }
-  }
-
-  // Without segment data, whose count depends on the platform
-  Bytes command_ids() const {
-    Bytes ids;
-    for (const SentCommand& command : port.commands) {
-      if (command.id != kLoadSegmentData || ids.back() != kLoadSegmentData) {
-        ids.push_back(command.id);
-      }
-    }
-    return ids;
-  }
-
-  size_t count(uint8_t id) const {
-    return static_cast<size_t>(
-        std::count_if(port.commands.begin(), port.commands.end(),
-                      [id](const SentCommand& c) { return c.id == id; }));
-  }
-
-  FakeSerialPort& port;
-  enum blisp_chip_type type;
-  State state = State::kUnsynced;
-  bool ignore_handshake = false;
-  int handshake_count = 0;
-  // bflb_eflash_loader_cmd_read_jedec_id: three ID bytes, then 0x80. Pinecil
-  // V2, Macronix 8 Mbit.
-  Bytes jedec_reply = {0xc2, 0x20, 0x14, 0x80};
-  Bytes uploaded;
-  Bytes flash = Bytes(kFlashSize, 0xC3);
-  std::vector<std::pair<uint32_t, uint32_t>> erased;
-  // Runs after a command takes effect and may replace the reply.
-  std::function<void(const SentCommand&, Bytes&)> on_command;
-};
 
 using Progress = std::tuple<blisp_stage_t, uint32_t, uint32_t>;
 
@@ -384,6 +224,12 @@ TEST_F(Session, PreparesBl60xThroughItsLoader) {
                    kLoadSegmentHeader, kLoadSegmentData, kCheckImage, kRunImage,
                    kReadJedecId}));
   EXPECT_EQ(chip->uploaded, flash_loader(blisp_chip_bl60x));
+  // blisp leaves the clock tag at offset 100 of the boot header unset.
+  ASSERT_EQ(chip->port.commands.at(2).id, kLoadBootHeader);
+  const Bytes& boot_header = chip->port.commands.at(2).payload;
+  ASSERT_EQ(boot_header.size(), 176u);
+  EXPECT_EQ(Bytes(boot_header.begin() + 100, boot_header.begin() + 104),
+            Bytes(4, 0));
   EXPECT_EQ(chip->handshake_count, 2);
 
   const auto loader_size = static_cast<uint32_t>(chip->uploaded.size());
@@ -434,6 +280,7 @@ TEST_F(Session, SkipsHandshakeAndUploadForRunningLoader) {
   EXPECT_EQ(chip->command_ids(), (Bytes{kGetBootInfo, kReadJedecId}));
   EXPECT_EQ(chip->handshake_count, 0);
   EXPECT_FALSE(info().boot_rom_version_known);
+  EXPECT_EQ(info().capacity_bytes, 1024u * 1024);
   EXPECT_TRUE(has_log(BLISP_LOG_INFO, "Device already in eflash_loader."));
 }
 
@@ -457,6 +304,8 @@ TEST_F(Session, PreparesBl808WithDetectedFlash) {
   EXPECT_EQ(chip->command_ids(),
             (Bytes{kGetBootInfo, kMemoryWrite, kGetBootInfo, kSetClock,
                    kSetFlashPara, kReadJedecId, kSetFlashPara}));
+  // Four interface bytes, then the SDK's 84 byte spi_flash_cfg_type
+  EXPECT_EQ(chip->port.commands.back().payload.size(), 88u);
   EXPECT_EQ(info().capacity_bytes, 16u * 1024 * 1024);
   EXPECT_EQ(info().chip_id_size_bytes, 6);
   // sf_pin_cfg is bits 18:14 of the 0x01809227 in the boot info.
@@ -483,6 +332,7 @@ TEST_F(Session, FailsOnBlankJedecId) {
     chip->jedec_reply = {0xFF, 0xFF, 0xFF, 0x80};
     EXPECT_EQ(blisp_session_prepare(session, nullptr),
               BLISP_ERR_DEVICE_NOT_FOUND);
+    EXPECT_EQ(chip->port.commands.back().id, kReadJedecId);
     EXPECT_EQ(blisp_session_erase_chip(session), BLISP_ERR_INVALID_COMMAND);
     EXPECT_EQ(chip->count(kChipErase), 0u);
     close_connection();
@@ -501,9 +351,12 @@ TEST_F(Session, UnknownBl808FlashNeedsPermission) {
   connect(BLISP_CHIP_BL808);
   chip->jedec_reply = {0x12, 0x34, 0x17, 0x80};
   EXPECT_EQ(blisp_session_prepare(session, nullptr), BLISP_ERR_FLASH_CONFIG);
+  EXPECT_EQ(chip->port.commands.back().id, kReadJedecId);
   struct blisp_flash_options options = {};
   options.allow_default = true;
   EXPECT_EQ(blisp_session_prepare(session, &options), BLISP_OK);
+  EXPECT_EQ(chip->port.commands.back().id, kSetFlashPara);
+  EXPECT_EQ(chip->port.commands.back().payload.size(), 88u);
 }
 
 TEST_F(Session, SendsSuppliedFlashConfig) {
@@ -654,8 +507,10 @@ TEST_F(Session, WritesAndVerifiesOnBl808) {
   EXPECT_TRUE(std::equal(data.begin(), data.end(), chip->flash.begin()));
   const uint32_t total = kBlockSize + 10;
   EXPECT_EQ(progress,
-            (std::vector<Progress>{{BLISP_STAGE_ERASE, 0, 0},
+            (std::vector<Progress>{{BLISP_STAGE_WRITE, 0, total},
+                                   {BLISP_STAGE_ERASE, 0, 0},
                                    {BLISP_STAGE_WRITE, 0, total},
+                                   {BLISP_STAGE_WRITE, kBlockSize, total},
                                    {BLISP_STAGE_ERASE, 0, 0},
                                    {BLISP_STAGE_WRITE, kBlockSize, total},
                                    {BLISP_STAGE_WRITE, total, total}}));

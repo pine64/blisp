@@ -28,6 +28,11 @@ static FakeSerialPort& fake(struct sp_port* port) {
   return *reinterpret_cast<FakeSerialPort*>(port);
 }
 
+void fake_list_usb_bootloader() {
+  fake_list_result = SP_OK;
+  fake_listed_ports = {{"usb-isp", false, "", true, 0xFFFF, 0xFFFF}};
+}
+
 static const FakeListedPort* find_listed(const struct sp_port* port) {
   for (const FakeListedPort& listed : fake_listed_ports) {
     if (reinterpret_cast<const struct sp_port*>(&listed) == port) {
@@ -222,6 +227,7 @@ enum sp_return sp_get_port_usb_vid_pid(const struct sp_port* port,
 
 enum sp_return sp_open(struct sp_port* port, enum sp_mode) {
   fake(port).open_count++;
+  fake(port).times_opened++;
   return SP_OK;
 }
 
