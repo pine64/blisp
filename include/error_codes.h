@@ -28,6 +28,9 @@ typedef enum {
   BLISP_ERR_VERIFY_FAILED = -14,     // Flash contents differ from the input
   BLISP_ERR_INVALID_RESPONSE = -15,  // Response was truncated or malformed
   BLISP_ERR_FLASH_CONFIG = -16,      // Unknown flash or invalid geometry
+  BLISP_ERR_CANCELLED = -17,         // The is_cancelled callback returned true
+  BLISP_ERR_TIMEOUT = -18,           // The operation exceeded its deadline
+  BLISP_ERR_INVALID_FILE = -19,      // Malformed or unsuitable firmware image
 
 } blisp_return_t;
 #endif

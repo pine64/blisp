@@ -13,9 +13,12 @@ option(COMPILE_TESTS "Compile the tests" OFF)
 set(BLISP_CORE_SOURCES
         ${CMAKE_SOURCE_DIR}/lib/blisp.c
         ${CMAKE_SOURCE_DIR}/lib/blisp_easy.c
+        ${CMAKE_SOURCE_DIR}/lib/blisp_firmware.c
         ${CMAKE_SOURCE_DIR}/lib/blisp_flash_info.c
         ${CMAKE_SOURCE_DIR}/lib/blisp_flash_program.c
         ${CMAKE_SOURCE_DIR}/lib/blisp_flash_read.c
+        ${CMAKE_SOURCE_DIR}/lib/blisp_ports.c
+        ${CMAKE_SOURCE_DIR}/lib/blisp_session.c
         ${CMAKE_SOURCE_DIR}/lib/blisp_sha256.c
         ${CMAKE_SOURCE_DIR}/lib/blisp_util.c
         ${CMAKE_SOURCE_DIR}/lib/blisp_verify.c
@@ -46,6 +49,9 @@ add_library(libblisp_static STATIC $<TARGET_OBJECTS:libblisp_obj>)
 set(BLISP_PUBLIC_HEADERS
     include/blisp.h
     include/error_codes.h
+    include/blisp_callbacks.h
+    include/blisp_firmware.h
+    include/blisp_session.h
     include/blisp_easy.h
     include/blisp_chip.h
     include/blisp_struct.h
