@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <sstream>
@@ -30,6 +31,19 @@ static const Bytes kFlashPara = {
 static Bytes to_bytes(const struct bl808_spi_flash_cfg_t& cfg) {
   const uint8_t* data = reinterpret_cast<const uint8_t*>(&cfg);
   return Bytes(data, data + sizeof(cfg));
+}
+
+static blisp_return_t parse_file(const char* path,
+                                 struct bl808_spi_flash_cfg_t* cfg) {
+  uint8_t* contents = nullptr;
+  size_t size_bytes = 0;
+  blisp_return_t ret =
+      blisp_read_flash_config_file(path, &contents, &size_bytes);
+  if (ret == BLISP_OK) {
+    ret = blisp_flash_config_parse_bytes(path, contents, size_bytes, cfg);
+  }
+  std::free(contents);
+  return ret;
 }
 
 static std::string read_test_conf() {
@@ -83,7 +97,7 @@ class FlashConfigFile : public ::testing::Test {
   blisp_return_t parse(const std::string& text) {
     std::ofstream(path, std::ios::binary) << text;
     ::testing::internal::CaptureStderr();
-    blisp_return_t ret = flash_config_file_parse(path.c_str(), &cfg);
+    blisp_return_t ret = parse_file(path.c_str(), &cfg);
     error = ::testing::internal::GetCapturedStderr();
     return ret;
   }
@@ -92,7 +106,7 @@ class FlashConfigFile : public ::testing::Test {
   void expect_rejected(const std::string& text,
                        const std::vector<std::string>& parts) {
     memset(&cfg, 0xA5, sizeof(cfg));
-    EXPECT_EQ(parse(text), BLISP_ERR_UNKNOWN);
+    EXPECT_EQ(parse(text), BLISP_ERR_INVALID_FILE);
     EXPECT_EQ(to_bytes(cfg), Bytes(sizeof(cfg), 0xA5));
     EXPECT_NE(error.find(path), std::string::npos) << error;
     for (const std::string& part : parts) {
@@ -114,7 +128,7 @@ class FlashConfigFile : public ::testing::Test {
 };
 
 TEST_F(FlashConfigFile, MatchesVendorOutput) {
-  ASSERT_EQ(flash_config_file_parse(kTestConf, &cfg), BLISP_OK);
+  ASSERT_EQ(parse_file(kTestConf, &cfg), BLISP_OK);
   EXPECT_EQ(to_bytes(cfg), kFlashPara);
 }
 
@@ -255,7 +269,7 @@ TEST_F(FlashConfigFile, AcceptsDecimalAndHexUpToTheFieldMaximum) {
 
 TEST_F(FlashConfigFile, RejectsMissingFile) {
   ::testing::internal::CaptureStderr();
-  EXPECT_EQ(flash_config_file_parse(path.c_str(), &cfg),
+  EXPECT_EQ(parse_file(path.c_str(), &cfg),
             BLISP_ERR_CANT_OPEN_FILE);
   error = ::testing::internal::GetCapturedStderr();
   EXPECT_NE(error.find(path), std::string::npos) << error;

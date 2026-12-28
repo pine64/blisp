@@ -12,18 +12,21 @@ extern "C" {
 #endif
 
 /**
+ * Read a config file into an owned, non-NULL buffer. Failures are logged.
+ * Returns BLISP_ERR_CANT_OPEN_FILE if it cannot be opened, or
+ * BLISP_ERR_UNKNOWN if it cannot be read.
+ */
+blisp_return_t blisp_read_flash_config_file(const char* path,
+                                            uint8_t** contents,
+                                            size_t* size_bytes);
+
+/**
  * Parse Flash Cube's [FLASH_CFG] section. Each key must appear once.
  * Values are decimal or 0x-prefixed hexadecimal; `#` starts a comment.
  *
- * Return BLISP_ERR_CANT_OPEN_FILE on open failure or BLISP_ERR_UNKNOWN on
- * read or parse failure. Only BLISP_OK updates `cfg`.
- */
-blisp_return_t flash_config_file_parse(const char* file_path_on_disk,
-                                       struct bl808_spi_flash_cfg_t* cfg);
-
-/**
- * As above, for a non-NULL buffer, which needs no trailing newline or NUL.
- * `name` identifies it in messages. Return BLISP_ERR_INVALID_FILE on failure.
+ * `data` is not NULL and needs no trailing newline or NUL. `name` identifies
+ * it in messages. Returns BLISP_ERR_INVALID_FILE on failure. Only BLISP_OK
+ * updates `cfg`.
  */
 blisp_return_t blisp_flash_config_parse_bytes(
     const char* name,

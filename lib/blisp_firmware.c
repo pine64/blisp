@@ -4,6 +4,7 @@
 #include <string.h>
 #include "blisp_context.h"
 #include "blisp_struct.h"
+#include "firmware/firmware_image.h"
 #include "firmware/flash_config_file.h"
 #include "firmware/flash_layout.h"
 #include "firmware/hex_file.h"
@@ -81,49 +82,39 @@ static struct blisp_flash_range range_from_region(
                                     .length_bytes = region->length};
 }
 
-// `firmware` is zeroed. The caller frees it, including after a failure.
-static blisp_return_t fill_firmware(struct blisp_firmware* firmware,
-                                    blisp_firmware_format_t format,
-                                    const uint8_t* data,
-                                    size_t size_bytes,
-                                    const struct blisp_chip* chip) {
-  parsed_firmware_file_t image;
-  int parse_result = blisp_parse_firmware_bytes(
-      format, data, size_bytes, chip->flash_map_address, &image);
-  if (parse_result < 0) {
-    blisp_log(BLISP_LOG_ERROR, "Cannot parse the firmware image: %s.",
-              describe_parse_error(parse_result));
-    return parse_error_to_return(parse_result);
-  }
-  firmware->chip = chip->type;
-  firmware->payload = image.payload;
-  firmware->has_dfu_suffix = image.has_dfu_suffix;
-  firmware->dfu_suffix = image.dfu_suffix;
-
+blisp_return_t blisp_firmware_create(const struct blisp_chip* chip,
+                                     parsed_firmware_file_t* image,
+                                     flash_layout_result_t* layout_result,
+                                     struct blisp_firmware** firmware) {
+  *firmware = NULL;
   flash_layout_t layout;
-  flash_layout_result_t layout_result =
-      plan_flash_layout(chip, &image, &layout);
-  if (layout_result != FLASH_LAYOUT_OK) {
-    blisp_log(BLISP_LOG_ERROR,
-              "Cannot flash the firmware image (%zu bytes, start address "
-              "0x%08zx): %s.",
-              image.payload_length, image.file_address,
-              describe_flash_layout_result(layout_result));
+  *layout_result = plan_flash_layout(chip, image, &layout);
+  if (*layout_result != FLASH_LAYOUT_OK) {
     return BLISP_ERR_INVALID_FILE;
   }
-  firmware->layout.header = range_from_region(&layout.header);
-  firmware->layout.payload = range_from_region(&layout.payload);
-
+  struct blisp_firmware* created = calloc(1, sizeof(*created));
+  if (created == NULL) {
+    blisp_log(BLISP_LOG_ERROR, "Cannot allocate memory for the firmware.");
+    return BLISP_ERR_OUT_OF_MEMORY;
+  }
+  created->chip = chip->type;
+  created->layout.header = range_from_region(&layout.header);
+  created->layout.payload = range_from_region(&layout.payload);
   switch (layout.generated_header) {
     case BOOT_HEADER_NONE:
       break;
     case BOOT_HEADER_BL60X_BL70X:
-      fill_up_boot_header(&firmware->header.bl60x_bl70x);
+      fill_up_boot_header(&created->header.bl60x_bl70x);
       break;
     case BOOT_HEADER_BL808:
-      build_bl808_boot_header(&firmware->header.bl808, layout.payload.length);
+      build_bl808_boot_header(&created->header.bl808, layout.payload.length);
       break;
   }
+  created->has_dfu_suffix = image->has_dfu_suffix;
+  created->dfu_suffix = image->dfu_suffix;
+  created->payload = image->payload;
+  image->payload = NULL;
+  *firmware = created;
   return BLISP_OK;
 }
 
@@ -142,18 +133,26 @@ static blisp_return_t load_firmware(blisp_firmware_format_t format,
     blisp_log(BLISP_LOG_ERROR, "The firmware image is empty.");
     return BLISP_ERR_INVALID_FILE;
   }
-  struct blisp_firmware* loaded = calloc(1, sizeof(*loaded));
-  if (loaded == NULL) {
-    blisp_log(BLISP_LOG_ERROR, "Cannot allocate memory for the firmware.");
-    return BLISP_ERR_OUT_OF_MEMORY;
+  parsed_firmware_file_t image;
+  int parse_result = blisp_parse_firmware_bytes(
+      format, data, size_bytes, chip->flash_map_address, &image);
+  if (parse_result < 0) {
+    blisp_log(BLISP_LOG_ERROR, "Cannot parse the firmware image: %s.",
+              describe_parse_error(parse_result));
+    return parse_error_to_return(parse_result);
   }
-  blisp_return_t ret = fill_firmware(loaded, format, data, size_bytes, chip);
-  if (ret != BLISP_OK) {
-    blisp_firmware_free(loaded);
-    return ret;
+  flash_layout_result_t layout_result;
+  blisp_return_t ret =
+      blisp_firmware_create(chip, &image, &layout_result, firmware);
+  if (ret == BLISP_ERR_INVALID_FILE) {
+    blisp_log(BLISP_LOG_ERROR,
+              "Cannot flash the firmware image (%zu bytes, start address "
+              "0x%08zx): %s.",
+              image.payload_length, image.file_address,
+              describe_flash_layout_result(layout_result));
   }
-  *firmware = loaded;
-  return BLISP_OK;
+  free(image.payload);
+  return ret;
 }
 
 blisp_return_t blisp_firmware_load(blisp_firmware_format_t format,

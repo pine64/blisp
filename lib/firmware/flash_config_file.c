@@ -374,29 +374,22 @@ blisp_return_t blisp_flash_config_parse_bytes(
   return BLISP_OK;
 }
 
-blisp_return_t flash_config_file_parse(const char* file_path_on_disk,
-                                       struct bl808_spi_flash_cfg_t* cfg) {
-  FILE* file = fopen(file_path_on_disk, "r");
+blisp_return_t blisp_read_flash_config_file(const char* path,
+                                            uint8_t** contents,
+                                            size_t* size_bytes) {
+  *contents = NULL;
+  *size_bytes = 0;
+  FILE* file = fopen(path, "r");
   if (file == NULL) {
     blisp_log(BLISP_LOG_ERROR,
-              "Could not open flash config file %s for reading",
-              file_path_on_disk);
+              "Could not open flash config file %s for reading", path);
     return BLISP_ERR_CANT_OPEN_FILE;
   }
-
-  uint8_t* contents = NULL;
-  size_t size_bytes = 0;
-  int read_result = blisp_read_stream(file, &contents, &size_bytes);
+  int read_result = blisp_read_stream(file, contents, size_bytes);
   fclose(file);
   if (read_result != 0) {
-    blisp_log(BLISP_LOG_ERROR, "Could not read flash config file %s",
-              file_path_on_disk);
+    blisp_log(BLISP_LOG_ERROR, "Could not read flash config file %s", path);
     return BLISP_ERR_UNKNOWN;
   }
-
-  blisp_return_t ret = blisp_flash_config_parse_bytes(
-      file_path_on_disk, contents, size_bytes, cfg);
-  free(contents);
-  // The CLI's exit code for a rejected config file.
-  return ret == BLISP_ERR_INVALID_FILE ? BLISP_ERR_UNKNOWN : ret;
+  return BLISP_OK;
 }

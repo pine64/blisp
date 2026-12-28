@@ -1,46 +1,19 @@
 // SPDX-License-Identifier: MIT
 #include <gtest/gtest.h>
-#include <cstdlib>
 #include <string>
 #include <vector>
-#include "fake_serial_port.h"
+#include "fake_chip.h"
 #include "firmware_files.h"
-#include "parse_file.h"
 
 extern "C" {
 #include "../cmd.h"
-#include "../common.h"
-}
-
-static FakeSerialPort* active_port;
-static bool device_opened;
-
-extern "C" {
-blisp_return_t blisp_common_init_device(struct blisp_device* device,
-                                        struct arg_str*,
-                                        struct arg_str*,
-                                        uint32_t) {
-  device_opened = true;
-  *device = open_fake_device(*active_port, blisp_chip_bl70x);
-  return BLISP_OK;
-}
-
-blisp_return_t blisp_common_prepare_flash(struct blisp_device* device,
-                                          const char*,
-                                          bool) {
-  device->sector_size_bytes = BLISP_SECTOR_SIZE_BYTES;
-  return BLISP_OK;
-}
-
-void blisp_common_progress_callback(uint32_t, uint32_t) {}
 }
 
 class IotCommand : public ::testing::Test {
  protected:
   void SetUp() override {
-    active_port = &port;
-    device_opened = false;
-    port.on_command = [](const SentCommand&) { return ok_response(); };
+    fake_list_usb_bootloader();
+    chip.state = FakeChip::State::kLoader;
   }
 
   blisp_return_t run(std::vector<std::string> args) {
@@ -57,13 +30,15 @@ class IotCommand : public ::testing::Test {
     return result;
   }
 
-  FakeSerialPort port;
+  FakeSerialPort& port = fake_named_port("usb-isp");
+  FakeChip chip{port, BLISP_CHIP_BL70X};
 };
 
 TEST_F(IotCommand, ErasesWithoutFile) {
   ASSERT_EQ(run({"IoT", "-c", "bl70x", "--chiperase"}), BLISP_OK);
-  ASSERT_EQ(port.commands.size(), 1u);
-  EXPECT_EQ(port.commands.front().id, BLISP_CMD_FLASH_CHIPERASE);
+  ASSERT_EQ(chip.operation_commands().size(), 1u);
+  EXPECT_EQ(chip.operation_commands().front().id, kChipErase);
+  EXPECT_EQ(port.open_count, 0);
 }
 
 TEST_F(IotCommand, RejectsConflictingEraseBeforeOpeningDevice) {
@@ -75,7 +50,7 @@ TEST_F(IotCommand, RejectsConflictingEraseBeforeOpeningDevice) {
   EXPECT_EQ(
       run({"iot", "-c", "bl70x", "--chiperase", "-s", file.path(), "-l", "0"}),
       BLISP_ERR_INVALID_COMMAND);
-  EXPECT_FALSE(device_opened);
+  EXPECT_EQ(port.times_opened, 0);
 }
 
 TEST_F(IotCommand, RejectsBadArgumentsBeforeOpeningDevice) {
@@ -88,7 +63,7 @@ TEST_F(IotCommand, RejectsBadArgumentsBeforeOpeningDevice) {
             BLISP_ERR_INVALID_COMMAND);
   EXPECT_EQ(run({"iot", "-c", "bl70x", "-s", "file", "-l", "-1"}),
             BLISP_ERR_INVALID_COMMAND);
-  EXPECT_FALSE(device_opened);
+  EXPECT_EQ(port.times_opened, 0);
 }
 
 TEST_F(IotCommand, RejectsEmptyOrMissingFileBeforeOpeningDevice) {
@@ -97,28 +72,54 @@ TEST_F(IotCommand, RejectsEmptyOrMissingFileBeforeOpeningDevice) {
     EXPECT_EQ(run({"iot", "-c", "bl70x", "-s", path, "-l", "0"}),
               BLISP_ERR_CANT_OPEN_FILE);
   }
-  EXPECT_FALSE(device_opened);
+  EXPECT_EQ(port.times_opened, 0);
 }
 
 TEST_F(IotCommand, ProgramsRawBytesAtRequestedOffset) {
-  constexpr uint8_t kFlashWrite = 0x31;
   TemporaryFile file(".bin", binary({0, 0xFF, 0x5A}));
   ASSERT_EQ(run({"iot", "-c", "bl70x", "-s", file.path(), "-l", "4096"}),
             BLISP_OK);
-  ASSERT_GE(port.commands.size(), 2u);
-  EXPECT_EQ(port.commands[1].id, kFlashWrite);
-  EXPECT_EQ(port.commands[1].payload, (Bytes{0, 0x10, 0, 0, 0, 0xFF, 0x5A}));
+  const auto commands = chip.operation_commands();
+  ASSERT_GE(commands.size(), 2u);
+  EXPECT_EQ(commands[1].id, kFlashWrite);
+  EXPECT_EQ(commands[1].payload, (Bytes{0, 0x10, 0, 0, 0, 0xFF, 0x5A}));
 }
 
-TEST(FileContents, EnforcesInclusiveLimitAndClearsOutputOnFailure) {
+TEST_F(IotCommand, PrintsBl808BlockProgressOnce) {
+  chip.type = BLISP_CHIP_BL808;
+  chip.state = FakeChip::State::kRom;
+  chip.jedec_reply = {0xef, 0x60, 0x14, 0x80};
+  TemporaryFile file(".bin", std::string(0x10000 + 0x4000, 'x'));
+  ::testing::internal::CaptureStdout();
+  blisp_return_t ret =
+      run({"iot", "-c", "bl808", "-s", file.path(), "-l", "0", "--reset"});
+  std::string output = ::testing::internal::GetCapturedStdout();
+  ASSERT_EQ(ret, BLISP_OK);
+  const std::string expected =
+      "Writing the data...\n"
+      "0b / 81920 (0.00%)\n"
+      "65536b / 81920 (80.00%)\n"
+      "81920b / 81920 (100.00%)\n"
+      "Verify OK!\n"
+      "Resetting the chip.\n"
+      "Download complete!\n";
+  ASSERT_GE(output.size(), expected.size());
+  EXPECT_EQ(output.substr(output.size() - expected.size()), expected);
+}
+
+TEST_F(IotCommand, NamesTheFileThatCouldNotBeWritten) {
+  chip.on_command = [](const SentCommand& command, Bytes& reply) {
+    if (command.id == kFlashErase) {
+      reply = fail_response(0x0103);
+    }
+  };
   TemporaryFile file(".bin", "abc");
-  uint8_t sentinel = 0;
-  uint8_t* data = &sentinel;
-  EXPECT_EQ(get_file_contents_bounded(file.path().c_str(), &data, 2),
-            PARSED_ERROR_TOO_BIG);
-  EXPECT_EQ(data, nullptr);
-  ASSERT_EQ(get_file_contents_bounded(file.path().c_str(), &data, 3), 3);
-  ASSERT_NE(data, nullptr);
-  EXPECT_EQ(data[2], 'c');
-  std::free(data);
+  ::testing::internal::CaptureStderr();
+  EXPECT_EQ(run({"iot", "-c", "bl70x", "-s", file.path(), "-l", "4096"}),
+            BLISP_ERR_CHIP_ERR);
+  std::string error = ::testing::internal::GetCapturedStderr();
+  EXPECT_NE(error.find("Failed to write 3 bytes of \"" + file.path() +
+                       "\" to flash at 0x00001000, ret: -7\n"),
+            std::string::npos)
+      << error;
 }

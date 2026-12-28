@@ -7,8 +7,10 @@
 
 #include <argtable3.h>
 #include <blisp_easy.h>
+#include <blisp_session.h>
 #include <errno.h>
 #include <inttypes.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -186,10 +188,17 @@ static bool publish_output(const char* temp, const char* path) {
   return true;
 }
 
-static blisp_return_t read_flash_to_file(struct blisp_device* device,
+static bool write_to_file(void* user_data,
+                          const uint8_t* data,
+                          uint32_t size_bytes) {
+  return fwrite(data, 1, size_bytes, (FILE*)user_data) == size_bytes;
+}
+
+static blisp_return_t read_flash_to_file(struct blisp_session* session,
                                          const char* path,
                                          uint32_t start,
-                                         uint32_t length) {
+                                         uint32_t length,
+                                         bool* verified) {
   if (!can_replace_output(path)) {
     return BLISP_ERR_CANT_OPEN_FILE;
   }
@@ -206,9 +215,8 @@ static blisp_return_t read_flash_to_file(struct blisp_device* device,
     return BLISP_ERR_CANT_OPEN_FILE;
   }
 
-  printf("Reading %" PRIu32 " bytes at 0x%08" PRIX32 "...\n", length, start);
-  int32_t ret = blisp_easy_flash_read(device, output, start, length,
-                                      blisp_common_progress_callback);
+  int32_t ret = blisp_session_read(session, start, length, write_to_file,
+                                   output, verified);
   if (ferror(output) && ret == BLISP_OK) {
     ret = BLISP_EASY_ERR_TRANSPORT_ERROR;
   }
@@ -254,46 +262,43 @@ static blisp_return_t blisp_read_flash(void) {
     return BLISP_ERR_INVALID_COMMAND;
   }
 
-  struct blisp_device device;
-  blisp_return_t ret =
-      blisp_common_init_device(&device, port_name, chip_type, (uint32_t)baud);
+  const struct blisp_chip* chip;
+  struct blisp_session* session;
+  blisp_return_t ret = blisp_common_open_session(
+      port_name, chip_type, (uint32_t)baud, &chip, &session);
   if (ret != BLISP_OK) {
     return ret;
   }
 
-  ret = blisp_common_prepare_flash(
-      &device, flash_config->count == 1 ? flash_config->filename[0] : NULL,
-      allow_default->count != 0);
+  bool verified = false;
+  ret =
+      blisp_common_prepare_session(session, chip, flash_config, allow_default);
   if (ret != BLISP_OK) {
     fprintf(stderr, "Failed to prepare the chip for reading flash, ret: %d\n",
             ret);
-    goto close_device;
+    goto close_session;
   }
 
-  ret = read_flash_to_file(&device, output_file->filename[0], (uint32_t)start,
-                           (uint32_t)length);
+  ret = read_flash_to_file(session, output_file->filename[0], (uint32_t)start,
+                           (uint32_t)length, &verified);
   if (ret != BLISP_OK) {
-    goto close_device;
+    goto close_session;
   }
-  if (device.chip->xip_sha256_available) {
+  if (verified) {
     printf("Read complete, the data matches the chip's SHA-256!\n");
   } else {
     printf(
         "Read complete! The %s can't hash its flash, so the data is not "
         "verified.\n",
-        device.chip->type_str);
+        chip->type_str);
   }
 
   if (reset->count > 0) {
-    printf("Resetting the chip.\n");
-    ret = blisp_device_reset(&device);
-    if (ret != BLISP_OK) {
-      fprintf(stderr, "Failed to reset chip, ret: %d\n", ret);
-    }
+    ret = blisp_session_reset(session);
   }
 
-close_device:
-  blisp_device_close(&device);
+close_session:
+  blisp_session_close(session);
   return ret;
 }
 

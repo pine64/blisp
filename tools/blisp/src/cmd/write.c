@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: MIT
 #include <argtable3.h>
-#include <blisp.h>
-#include <blisp_easy.h>
-#include <blisp_struct.h>
-#include <inttypes.h>
+#include <blisp_session.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "../cmd.h"
 #include "../common.h"
-#include "../util.h"
+#include "firmware_image.h"
 #include "flash_layout.h"
 #include "parse_file.h"
 
@@ -20,48 +18,52 @@ static struct arg_file* flash_config;
 static struct arg_lit* allow_default;
 static struct arg_end* end;
 static void* cmd_write_argtable[9];
-static void cmd_write_args_print_glossary();
+static void cmd_write_args_print_glossary(void);
 
-typedef union {
-  struct bfl_boot_header bl60x_bl70x;
-  struct bl808_bootheader_t bl808;
-} generated_header_t;
+static blisp_return_t load_firmware(const struct blisp_chip* chip,
+                                    const char* path,
+                                    struct blisp_firmware** firmware) {
+  parsed_firmware_file_t image;
+  memset(&image, 0, sizeof(image));
+  int parse_result = parse_firmware_file(path, chip->flash_map_address, &image);
+  if (parse_result < 0) {
+    fprintf(stderr, "Failed to parse %s, ret: %d\n", path, parse_result);
+    // `parse_firmware_file` doesn't return `blisp_return_t`
+    // so we default to the generic error.
+    return BLISP_ERR_UNKNOWN;
+  }
 
-static blisp_return_t program_region(struct blisp_device* device,
-                                     const char* name,
-                                     const uint8_t* data,
-                                     const flash_region_t* region,
-                                     blisp_easy_progress_callback callback) {
-  printf("Flashing the %s, %" PRIu32 " bytes @ 0x%08" PRIx32 "...\n", name,
-         region->length, region->address);
-  blisp_return_t ret = blisp_easy_flash_program(device, data, region->address,
-                                                region->length, callback);
+  flash_layout_result_t layout_result;
+  blisp_return_t ret =
+      blisp_firmware_create(chip, &image, &layout_result, firmware);
+  if (ret == BLISP_ERR_INVALID_FILE) {
+    fprintf(stderr, "Cannot flash %s (%zu bytes, start address 0x%08zx): %s.\n",
+            path, image.payload_length, image.file_address,
+            describe_flash_layout_result(layout_result));
+    ret = BLISP_ERR_UNKNOWN;
+  }
+  free(image.payload);
+  return ret;
+}
+
+static blisp_return_t write_firmware_file(struct blisp_session* session,
+                                          const struct blisp_chip* chip,
+                                          const char* path) {
+  struct blisp_firmware* firmware = NULL;
+  blisp_return_t ret = load_firmware(chip, path, &firmware);
   if (ret != BLISP_OK) {
-    fprintf(stderr,
-            "Failed to write the %s, %" PRIu32 " bytes @ 0x%08" PRIx32
-            ", ret: %d\n",
-            name, region->length, region->address, ret);
+    return ret;
+  }
+  bool verified = false;
+  ret = blisp_session_write_firmware(session, firmware, &verified);
+  blisp_firmware_free(firmware);
+  if (ret == BLISP_OK) {
+    puts(verified ? "Verification OK!" : "Program OK!");
   }
   return ret;
 }
 
-static blisp_return_t write_generated_header(struct blisp_device* device,
-                                             const flash_layout_t* layout) {
-  generated_header_t header;
-  memset(&header, 0, sizeof(header));
-  if (layout->generated_header == BOOT_HEADER_BL808) {
-    build_bl808_boot_header(&header.bl808, layout->payload.length);
-  } else {
-    fill_up_boot_header(&header.bl60x_bl70x);
-  }
-  return program_region(device, "boot header", (const uint8_t*)&header,
-                        &layout->header, NULL);
-}
-
 blisp_return_t blisp_flash_firmware(void) {
-  struct blisp_device device;
-  blisp_return_t ret = BLISP_OK;
-
   uint32_t baud = DEFAULT_BAUDRATE;
   if (baudrate->count == 1) {
     if (*baudrate->ival < 0) {
@@ -78,86 +80,25 @@ blisp_return_t blisp_flash_firmware(void) {
     return BLISP_ERR_CANT_OPEN_FILE;
   }
 
-  ret = blisp_common_init_device(&device, port_name, chip_type, baud);
+  const struct blisp_chip* chip;
+  struct blisp_session* session;
+  blisp_return_t ret =
+      blisp_common_open_session(port_name, chip_type, baud, &chip, &session);
   if (ret != BLISP_OK) {
     return ret;
   }
-
-  ret = blisp_common_prepare_flash(
-      &device, flash_config->count == 1 ? flash_config->filename[0] : NULL,
-      allow_default->count != 0);
-  if (ret != BLISP_OK) {
-    goto exit1;
+  ret =
+      blisp_common_prepare_session(session, chip, flash_config, allow_default);
+  if (ret == BLISP_OK) {
+    ret = write_firmware_file(session, chip, binary_to_write->filename[0]);
   }
-
-  parsed_firmware_file_t parsed_file;
-  memset(&parsed_file, 0, sizeof(parsed_file));
-  int parse_result =
-      parse_firmware_file(binary_to_write->filename[0],
-                          device.chip->flash_map_address, &parsed_file);
-  if (parse_result < 0) {
-    fprintf(stderr, "Failed to parse %s, ret: %d\n",
-            binary_to_write->filename[0], parse_result);
-    // `parse_firmware_file` doesn't return `blisp_return_t`
-    // so we default to the generic error.
-    ret = BLISP_ERR_UNKNOWN;
-    goto exit1;
+  if (ret == BLISP_OK && reset->count > 0) {
+    ret = blisp_session_reset(session);
   }
-
-  flash_layout_t layout;
-  flash_layout_result_t layout_result =
-      plan_flash_layout(device.chip, &parsed_file, &layout);
-  if (layout_result != FLASH_LAYOUT_OK) {
-    fprintf(stderr, "Cannot flash %s (%zu bytes, start address 0x%08zx): %s.\n",
-            binary_to_write->filename[0], parsed_file.payload_length,
-            parsed_file.file_address,
-            describe_flash_layout_result(layout_result));
-    ret = BLISP_ERR_UNKNOWN;
-    goto exit2;
+  if (ret == BLISP_OK) {
+    printf("Flash complete!\n");
   }
-
-  // Check the payload before touching the boot sector.
-  ret = blisp_check_flash_range(&device, layout.payload.address,
-                                layout.payload.length);
-  if (ret != BLISP_OK) {
-    goto exit2;
-  }
-  if (layout.generated_header != BOOT_HEADER_NONE) {
-    if (layout.payload.address < device.sector_size_bytes) {
-      fprintf(stderr, "Boot header and firmware share an erase sector.\n");
-      ret = BLISP_ERR_FLASH_CONFIG;
-      goto exit2;
-    }
-    ret = write_generated_header(&device, &layout);
-    if (ret != BLISP_OK) {
-      goto exit2;
-    }
-  }
-
-  ret = program_region(&device, "firmware", parsed_file.payload,
-                       &layout.payload, blisp_common_progress_callback);
-  if (ret != BLISP_OK) {
-    goto exit2;
-  }
-  puts(device.chip->xip_sha256_available ? "Verification OK!" : "Program OK!");
-
-  if (reset->count > 0) {
-    printf("Resetting the chip.\n");
-    ret = blisp_device_reset(&device);
-    if (ret != BLISP_OK) {
-      fprintf(stderr, "Failed to reset chip, ret: %d\n", ret);
-      goto exit2;
-    }
-  }
-
-  printf("Flash complete!\n");
-
-exit2:
-  if (parsed_file.payload != NULL)
-    free(parsed_file.payload);
-exit1:
-  blisp_device_close(&device);
-
+  blisp_session_close(session);
   return ret;
 }
 

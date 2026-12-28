@@ -2,113 +2,82 @@
 // Runs `blisp write` against a chip with emulated flash.
 #include <gtest/gtest.h>
 #include <algorithm>
-#include <map>
+#include <fstream>
+#include <iterator>
+#include <memory>
 #include <string>
 #include <vector>
 #include "bl60x_bl70x_boot_header.h"
 #include "bl808_boot_header.h"
-#include "fake_serial_port.h"
+#include "fake_chip.h"
 #include "firmware_files.h"
 
 extern "C" {
 #include "../cmd.h"
-#include "../common.h"
-#include "blisp_sha256.h"
 }
 
-static constexpr uint8_t kCmdReset = 0x21;
-static constexpr uint8_t kCmdFlashErase = 0x30;
-static constexpr uint8_t kCmdFlashWrite = 0x31;
-static constexpr uint8_t kCmdFlashWriteCheck = 0x3A;
-static constexpr uint8_t kCmdFlashXipReadSha = 0x3E;
-
-static constexpr uint32_t kSectorSize = 0x1000;
-static constexpr uint32_t kFlashSize = 0x40000;
+// The JEDEC capacity code 0x12 stands for 256 KiB.
+static constexpr uint32_t kCapacity = 0x40000;
+static const char kTestConf[] = SOURCE_DIR "/lib/tests/data/test.conf";
 // Marker for untouched flash.
 static constexpr uint8_t kOldContents = 0xC3;
 
-static FakeSerialPort* active_port;
-static uint32_t sector_size_bytes;
-
-extern "C" {
-blisp_return_t blisp_common_init_device(struct blisp_device* device,
-                                        struct arg_str*,
-                                        struct arg_str* chip_type,
-                                        uint32_t) {
-  const std::map<std::string, struct blisp_chip*> chips = {
-      {"bl60x", &blisp_chip_bl60x},
-      {"bl70x", &blisp_chip_bl70x},
-      {"bl808", &blisp_chip_bl808}};
-  *device = open_fake_device(*active_port, *chips.at(chip_type->sval[0]));
-  return BLISP_OK;
-}
-
-blisp_return_t blisp_common_prepare_flash(struct blisp_device* device,
-                                          const char*,
-                                          bool) {
-  device->sector_size_bytes = sector_size_bytes;
-  device->flash_limit_bytes = kFlashSize;
-  return BLISP_OK;
-}
-
-void blisp_common_progress_callback(uint32_t, uint32_t) {}
-}
-
 class WriteCommand : public ::testing::Test {
  protected:
-  void SetUp() override {
-    active_port = &port;
-    sector_size_bytes = kSectorSize;
-    port.on_command = [this](const SentCommand& command) {
-      return answer(command);
-    };
-  }
+  void SetUp() override { fake_list_usb_bootloader(); }
 
-  Bytes answer(const SentCommand& command) {
-    if (command.id == BLISP_CMD_GET_BOOTINFO) {
-      return ok_response(Bytes(24, 0));
-    }
-    if (command.id == kCmdFlashErase) {
-      uint32_t first = read_u32(command.payload, 0) / kSectorSize;
-      uint32_t last = read_u32(command.payload, 4) / kSectorSize;
-      std::fill(flash.begin() + first * kSectorSize,
-                flash.begin() + (last + 1) * kSectorSize, 0xFF);
-    } else if (command.id == kCmdFlashWrite) {
-      std::copy(command.payload.begin() + 4, command.payload.end(),
-                flash.begin() + read_u32(command.payload, 0));
-      if (corrupt_address < flash.size()) {
-        flash[corrupt_address] = kOldContents;
+  // Run `blisp write` on a new chip that needs no handshake or loader.
+  blisp_return_t write(const std::string& chip_name,
+                       const std::string& path,
+                       std::vector<std::string> options = {}) {
+    enum blisp_chip_type type = chip_name == "bl60x"   ? BLISP_CHIP_BL60X
+                                : chip_name == "bl70x" ? BLISP_CHIP_BL70X
+                                                       : BLISP_CHIP_BL808;
+    FakeSerialPort& port =
+        fake_named_port(type == BLISP_CHIP_BL60X ? "uart" : "usb-isp");
+    port = FakeSerialPort();
+    chip = std::make_unique<FakeChip>(port, type);
+    chip->state = type == BLISP_CHIP_BL808 ? FakeChip::State::kRom
+                                           : FakeChip::State::kLoader;
+    chip->jedec_reply = {0xef, 0x40, 0x12, 0x80};
+    chip->on_command = [this](const SentCommand& command, Bytes& reply) {
+      if (command.id == kFlashWrite && corrupt_address < kCapacity) {
+        chip->flash[corrupt_address] = kOldContents;
       }
-    } else if (command.id == kCmdFlashXipReadSha) {
-      Bytes digest(BLISP_SHA256_SIZE);
-      struct blisp_sha256 sha;
-      blisp_sha256_init(&sha);
-      blisp_sha256_update(&sha, &flash[read_u32(command.payload, 0)],
-                          read_u32(command.payload, 4));
-      blisp_sha256_finish(&sha, digest.data());
-      return ok_response(digest);
-    }
-    return ok_response();
-  }
+      if (command.id == kReset && lose_reset_ack) {
+        reply.clear();
+      }
+    };
 
-  blisp_return_t write(std::string chip, std::string path) {
     std::vector<std::string> arguments = {"blisp", "write",   "-c",
-                                          chip,    "--reset", path};
+                                          chip_name, "--reset", path};
+    if (type == BLISP_CHIP_BL60X) {
+      options.insert(options.end(), {"-p", "uart"});
+    } else if (type == BLISP_CHIP_BL808 && options.empty()) {
+      options = {"--allow-default-flash-config"};
+    }
+    arguments.insert(arguments.end(), options.begin(), options.end());
     std::vector<char*> argv;
     for (std::string& argument : arguments) {
       argv.push_back(&argument[0]);
     }
+    argv.push_back(nullptr);
     EXPECT_EQ(cmd_write.args_init(), BLISP_OK);
-    blisp_return_t ret =
-        cmd_write.args_parse_exec(static_cast<int>(argv.size()), argv.data());
+    ::testing::internal::CaptureStdout();
+    ::testing::internal::CaptureStderr();
+    blisp_return_t ret = cmd_write.args_parse_exec(
+        static_cast<int>(arguments.size()), argv.data());
+    output = ::testing::internal::GetCapturedStdout();
+    error = ::testing::internal::GetCapturedStderr();
     cmd_write.args_free();
+    EXPECT_EQ(port.open_count, 0);
     return ret;
   }
 
   // Collapse consecutive writes to check command order across platforms.
   Bytes command_ids() const {
     Bytes ids;
-    for (const SentCommand& command : port.commands) {
+    for (const SentCommand& command : chip->operation_commands()) {
       if (ids.empty() || ids.back() != command.id) {
         ids.push_back(command.id);
       }
@@ -116,28 +85,30 @@ class WriteCommand : public ::testing::Test {
     return ids;
   }
 
-  std::vector<std::pair<uint32_t, uint32_t>> erased_ranges() const {
-    std::vector<std::pair<uint32_t, uint32_t>> ranges;
-    for (const SentCommand& command : port.commands) {
-      if (command.id == kCmdFlashErase) {
-        ranges.emplace_back(read_u32(command.payload, 0),
-                            read_u32(command.payload, 4));
-      }
-    }
-    return ranges;
-  }
-
   Bytes flash_at(uint32_t address, size_t length) const {
-    return Bytes(flash.begin() + address, flash.begin() + address + length);
+    auto start = chip->flash.begin() + address;
+    return Bytes(start, start + length);
   }
 
-  FakeSerialPort port;
-  Bytes flash = Bytes(kFlashSize, kOldContents);
+  std::unique_ptr<FakeChip> chip;
+  std::string output;
+  std::string error;
+  bool lose_reset_ack = false;
   // Simulate a stuck byte after each write. SIZE_MAX disables the fault.
   size_t corrupt_address = SIZE_MAX;
 };
 
 using Ranges = std::vector<std::pair<uint32_t, uint32_t>>;
+
+static std::string read_test_conf() {
+  std::ifstream file(kTestConf, std::ios::binary);
+  return {std::istreambuf_iterator<char>(file), {}};
+}
+
+static bool ends_with(const std::string& text, const std::string& end) {
+  return text.size() >= end.size() &&
+         text.compare(text.size() - end.size(), end.size(), end) == 0;
+}
 
 static Bytes sdk_image(size_t length) {
   Bytes image(kBl808Header, kBl808Header + kBl808HeaderSize);
@@ -150,8 +121,8 @@ TEST_F(WriteCommand, WritesBl808ImageUnmodified) {
   TemporaryFile file(".bin", binary(image));
   ASSERT_EQ(write("bl808", file.path()), BLISP_OK);
   EXPECT_EQ(flash_at(0, image.size()), image);
-  EXPECT_EQ(erased_ranges(), (Ranges{{0, 0x2FFF}}));
-  EXPECT_EQ(flash[0x3000], kOldContents);
+  EXPECT_EQ(chip->erased, (Ranges{{0, 0x2FFF}}));
+  EXPECT_EQ(flash_at(0x3000, 1), Bytes{kOldContents});
 }
 
 TEST_F(WriteCommand, WritesBl808HexWithHeaderSection) {
@@ -171,18 +142,18 @@ TEST_F(WriteCommand, AddsHeaderToBl808Code) {
   ASSERT_EQ(write("bl808", file.path()), BLISP_OK);
   EXPECT_EQ(flash_at(0, header.size()), header);
   EXPECT_EQ(flash_at(0x1000, code.size()), code);
-  EXPECT_EQ(erased_ranges(), (Ranges{{0, 351}, {0x1000, 0x1000 + 4999}}));
-  EXPECT_EQ(flash[0x3000], kOldContents);
+  EXPECT_EQ(chip->erased, (Ranges{{0, 351}, {0x1000, 0x1000 + 4999}}));
+  EXPECT_EQ(flash_at(0x3000, 1), Bytes{kOldContents});
 }
 
 TEST_F(WriteCommand, VerifiesBl808BeforeReset) {
   TemporaryFile file(".bin", binary(Bytes(16, 0x5A)));
   ASSERT_EQ(write("bl808", file.path()), BLISP_OK);
   Bytes ids = command_ids();
-  auto last_write = std::find(ids.rbegin(), ids.rend(), kCmdFlashWrite);
-  auto last_sha = std::find(ids.rbegin(), ids.rend(), kCmdFlashXipReadSha);
+  auto last_write = std::find(ids.rbegin(), ids.rend(), kFlashWrite);
+  auto last_sha = std::find(ids.rbegin(), ids.rend(), kXipReadSha);
   EXPECT_LT(last_sha, last_write);
-  EXPECT_EQ(ids.back(), kCmdReset);
+  EXPECT_EQ(ids.back(), kReset);
 }
 
 TEST_F(WriteCommand, FailsWithoutResetWhenBl808FirmwareDiffers) {
@@ -190,7 +161,7 @@ TEST_F(WriteCommand, FailsWithoutResetWhenBl808FirmwareDiffers) {
   corrupt_address = 0x1000 + 15;
   EXPECT_EQ(write("bl808", file.path()), BLISP_ERR_VERIFY_FAILED);
   Bytes ids = command_ids();
-  EXPECT_EQ(std::count(ids.begin(), ids.end(), kCmdReset), 0);
+  EXPECT_EQ(std::count(ids.begin(), ids.end(), kReset), 0);
 }
 
 TEST_F(WriteCommand, FailsWithoutResetWhenBl808HeaderDiffers) {
@@ -198,64 +169,171 @@ TEST_F(WriteCommand, FailsWithoutResetWhenBl808HeaderDiffers) {
   corrupt_address = 0;
   EXPECT_EQ(write("bl808", file.path()), BLISP_ERR_VERIFY_FAILED);
   Bytes ids = command_ids();
-  EXPECT_EQ(std::count(ids.begin(), ids.end(), kCmdReset), 0);
+  EXPECT_EQ(std::count(ids.begin(), ids.end(), kReset), 0);
 }
 
 TEST_F(WriteCommand, RefusesOverlappingEraseSectors) {
-  sector_size_bytes = 8192;
+  std::string conf = read_test_conf();
+  const std::string sector_4k = "\nsector_size=4\n";
+  ASSERT_NE(conf.find(sector_4k), std::string::npos);
+  conf.replace(conf.find(sector_4k), sector_4k.size(), "\nsector_size=8\n");
+  TemporaryFile config(".conf", conf);
   TemporaryFile file(".bin", binary(Bytes(16, 0x5A)));
-  EXPECT_EQ(write("bl808", file.path()), BLISP_ERR_FLASH_CONFIG);
-  EXPECT_TRUE(port.commands.empty());
+  EXPECT_EQ(write("bl808", file.path(), {"--flash-config", config.path()}),
+            BLISP_ERR_FLASH_CONFIG);
+  EXPECT_EQ(error, "Boot header and firmware share an erase sector.\n");
+  EXPECT_TRUE(chip->operation_commands().empty());
 }
 
 TEST_F(WriteCommand, MissingResetAckDoesNotFailProgramming) {
-  port.on_command = [this](const SentCommand& command) {
-    return command.id == kCmdReset ? Bytes{} : answer(command);
-  };
+  lose_reset_ack = true;
   TemporaryFile file(".bin", binary(Bytes(16, 0x5A)));
   EXPECT_EQ(write("bl70x", file.path()), BLISP_OK);
-  EXPECT_EQ(port.commands.back().id, kCmdReset);
+  EXPECT_EQ(chip->port.commands.back().id, kReset);
 }
 
 TEST_F(WriteCommand, RefusesImagesBeforeErasing) {
   {
     TemporaryFile empty(".bin", "");
     EXPECT_NE(write("bl808", empty.path()), BLISP_OK);
+    EXPECT_TRUE(chip->operation_commands().empty());
     EXPECT_NE(write("bl60x", empty.path()), BLISP_OK);
+    EXPECT_TRUE(chip->operation_commands().empty());
   }
   {
     TemporaryFile header_only(".bin", binary(sdk_image(kBl808HeaderSize)));
     EXPECT_NE(write("bl808", header_only.path()), BLISP_OK);
+    EXPECT_TRUE(chip->operation_commands().empty());
   }
   TemporaryFile elsewhere(".hex", hex_section(0x58001000, {1}) + hex_end());
   EXPECT_NE(write("bl808", elsewhere.path()), BLISP_OK);
-  EXPECT_TRUE(port.commands.empty());
+  EXPECT_TRUE(chip->operation_commands().empty());
 }
 
 TEST_F(WriteCommand, MovesBl60xAndBl70xImagesBehindHeader) {
   Bytes code(kSectorSize, 0x5A);
   TemporaryFile file(".bin", binary(code));
-  for (const char* chip : {"bl60x", "bl70x"}) {
-    port.commands.clear();
-    flash.assign(kFlashSize, kOldContents);
-    ASSERT_EQ(write(chip, file.path()), BLISP_OK);
+  for (const char* chip_name : {"bl60x", "bl70x"}) {
+    ASSERT_EQ(write(chip_name, file.path()), BLISP_OK);
     EXPECT_EQ(flash_at(0, 4), (Bytes{'B', 'F', 'N', 'P'}));
     EXPECT_EQ(
         flash_at(0, kBl60xBl70xHeaderSize),
         Bytes(kBl60xBl70xHeader, kBl60xBl70xHeader + kBl60xBl70xHeaderSize));
     EXPECT_EQ(flash_at(0x2000, code.size()), code);
-    EXPECT_EQ(erased_ranges(), (Ranges{{0, 175}, {0x2000, 0x2FFF}}));
-    EXPECT_EQ(flash[0x3000], kOldContents);
+    EXPECT_EQ(chip->erased, (Ranges{{0, 175}, {0x2000, 0x2FFF}}));
+    EXPECT_EQ(flash_at(0x3000, 1), Bytes{kOldContents});
     // blisp uses write status rather than XIP SHA-256 on BL60x and BL70x.
     EXPECT_EQ(command_ids(),
-              (Bytes{kCmdFlashErase, kCmdFlashWrite, kCmdFlashWriteCheck,
-                     kCmdFlashErase, kCmdFlashWrite, kCmdFlashWriteCheck,
-                     kCmdReset}));
+              (Bytes{kFlashErase, kFlashWrite, kFlashWriteCheck,
+                     kFlashErase, kFlashWrite, kFlashWriteCheck,
+                     kReset}));
   }
 }
 
 TEST_F(WriteCommand, ChecksWholeImageBeforeErasingGeneratedHeader) {
-  TemporaryFile file(".bin", binary(Bytes(kFlashSize - 0x1000 + 1, 0x5a)));
+  TemporaryFile file(".bin", binary(Bytes(kCapacity - 0x1000 + 1, 0x5a)));
   EXPECT_EQ(write("bl808", file.path()), BLISP_ERR_INVALID_COMMAND);
-  EXPECT_TRUE(port.commands.empty());
+  EXPECT_TRUE(chip->operation_commands().empty());
+}
+
+TEST_F(WriteCommand, PrintsEachStep) {
+  TemporaryFile file(".bin", binary(Bytes(16, 0x5A)));
+  ASSERT_EQ(write("bl70x", file.path()), BLISP_OK);
+  EXPECT_TRUE(ends_with(output,
+                        "Input file identified as a .bin file\n"
+                        "Flashing the boot header, 176 bytes @ 0x00000000...\n"
+                        "Flashing the firmware, 16 bytes @ 0x00002000...\n"
+                        "0b / 16 (0.00%)\n"
+                        "16b / 16 (100.00%)\n"
+                        "Program OK!\n"
+                        "Resetting the chip.\n"
+                        "Flash complete!\n"))
+      << output;
+  EXPECT_EQ(error, "");
+
+  ASSERT_EQ(write("bl808", file.path()), BLISP_OK);
+  EXPECT_TRUE(ends_with(output,
+                        "Flashing the firmware, 16 bytes @ 0x00001000...\n"
+                        "0b / 16 (0.00%)\n"
+                        "16b / 16 (100.00%)\n"
+                        "Verification OK!\n"
+                        "Resetting the chip.\n"
+                        "Flash complete!\n"))
+      << output;
+}
+
+TEST_F(WriteCommand, ExplainsRefusedImages) {
+  TemporaryFile malformed(".hex", "nothex\n");
+  EXPECT_EQ(write("bl70x", malformed.path()), BLISP_ERR_UNKNOWN);
+  EXPECT_EQ(error, "Failed to parse " + malformed.path() + ", ret: -8193\n");
+  EXPECT_TRUE(chip->operation_commands().empty());
+
+  TemporaryFile empty(".bin", "");
+  EXPECT_EQ(write("bl70x", empty.path()), BLISP_ERR_UNKNOWN);
+  EXPECT_EQ(error, "Cannot flash " + empty.path() +
+                       " (0 bytes, start address 0x00000000): it contains no "
+                       "data.\n");
+  EXPECT_TRUE(chip->operation_commands().empty());
+}
+
+TEST_F(WriteCommand, ReportsMissingImageBeforeOpeningThePort) {
+  EXPECT_EQ(write("bl70x", "missing.bin"), BLISP_ERR_CANT_OPEN_FILE);
+  EXPECT_EQ(error, "Input firmware not found: missing.bin\n");
+  EXPECT_EQ(chip->port.times_opened, 0);
+}
+
+TEST_F(WriteCommand, ReportsUnreadableFlashConfigBeforeSending) {
+  TemporaryFile file(".bin", "data");
+  EXPECT_EQ(write("bl808", file.path(), {"--flash-config", "missing.conf"}),
+            BLISP_ERR_CANT_OPEN_FILE);
+  EXPECT_EQ(error,
+            "Could not open flash config file missing.conf for reading\n");
+  EXPECT_TRUE(chip->port.commands.empty());
+
+  TemporaryFile config(".conf", "[FLASH_CFG]\nmfg_id=0xef\n");
+  EXPECT_EQ(write("bl808", file.path(), {"--flash-config", config.path()}),
+            BLISP_ERR_UNKNOWN);
+  EXPECT_EQ(error.find(config.path() + ": missing keys: io_mode"), 0u) << error;
+  EXPECT_TRUE(chip->port.commands.empty());
+}
+
+TEST_F(WriteCommand, RejectsFlashConfigForOtherChips) {
+  TemporaryFile file(".bin", "data");
+  // The chip matters even if the file does not exist.
+  for (const std::string config : {kTestConf, "missing.conf"}) {
+    EXPECT_EQ(write("bl70x", file.path(), {"--flash-config", config}),
+              BLISP_ERR_INVALID_CHIP_TYPE);
+    EXPECT_EQ(error, "Flash config file " + config +
+                         " can't be used: flash config files are only "
+                         "supported for the bl808, not for the bl70x.\n");
+    EXPECT_TRUE(chip->port.commands.empty());
+  }
+}
+
+TEST_F(WriteCommand, RejectsConflictingFlashOptions) {
+  TemporaryFile file(".bin", "data");
+  const std::string expected =
+      "--allow-default-flash-config requires bl808 and cannot be combined "
+      "with --flash-config.\n";
+  EXPECT_EQ(write("bl808", file.path(),
+                  {"--allow-default-flash-config", "--flash-config",
+                   kTestConf}),
+            BLISP_ERR_FLASH_CONFIG);
+  EXPECT_EQ(error, expected);
+  EXPECT_TRUE(chip->port.commands.empty());
+  EXPECT_EQ(write("bl70x", file.path(), {"--allow-default-flash-config"}),
+            BLISP_ERR_FLASH_CONFIG);
+  EXPECT_EQ(error, expected);
+  EXPECT_TRUE(chip->port.commands.empty());
+}
+
+TEST_F(WriteCommand, SuggestsFlashOptionsForUnknownFlash) {
+  TemporaryFile file(".bin", "data");
+  // An explicit default baud rate, so that no flash option is added
+  EXPECT_EQ(write("bl808", file.path(), {"-b", "460800"}),
+            BLISP_ERR_FLASH_CONFIG);
+  EXPECT_TRUE(ends_with(
+      error, "Use --flash-config <file> or --allow-default-flash-config.\n"))
+      << error;
+  EXPECT_EQ(chip->port.commands.back().id, kReadJedecId);
 }
