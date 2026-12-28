@@ -73,6 +73,15 @@ set_target_properties(libblisp_static PROPERTIES
         ARCHIVE_OUTPUT_DIRECTORY "static"
         OUTPUT_NAME "blisp")
 
+# libserialport includes the config.h its autotools build generates. Compile
+# definitions replace its contents here, so the file only has to exist.
+function(blisp_generate_libserialport_config)
+    set(config_dir ${CMAKE_BINARY_DIR}/libserialport)
+    file(GENERATE OUTPUT ${config_dir}/config.h CONTENT
+            "// Configured by compile definitions in CMakeLists.txt.\n")
+    target_include_directories(libblisp_obj BEFORE PRIVATE ${config_dir})
+endfunction()
+
 if(BLISP_USE_SYSTEM_LIBRARIES)
     find_package(Libserialport REQUIRED)
     target_link_libraries(libblisp PUBLIC Libserialport::Libserialport)
@@ -104,7 +113,7 @@ else()
                 HAVE_DECL_BOTHER
                 "SP_API=__attribute__((visibility(\"default\")))"
                 "SP_PRIV=__attribute__((visibility(\"hidden\")))")
-        write_file(${CMAKE_SOURCE_DIR}/vendor/libserialport/config.h "// bypass errors.")
+        blisp_generate_libserialport_config()
     elseif(UNIX AND ${CMAKE_SYSTEM_NAME} STREQUAL "FreeBSD")
         target_include_directories(libblisp_obj PRIVATE /usr/local/include/)
         target_link_libraries(libblisp PRIVATE -L/usr/local/lib usb serialport)
@@ -118,7 +127,7 @@ else()
                 "SP_PRIV=__attribute__((visibility(\"hidden\")))"
                 "SP_API=__attribute__((visibility(\"default\")))")
         target_include_directories(libblisp_obj PRIVATE ${CMAKE_SOURCE_DIR}/vendor/libserialport)
-        write_file(${CMAKE_SOURCE_DIR}/vendor/libserialport/config.h "// bypass errors.")
+        blisp_generate_libserialport_config()
     endif()
 endif()
 
