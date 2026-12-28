@@ -4,6 +4,12 @@
 
 #include <stdio.h>
 #include "blisp.h"
+#include "blisp_callbacks.h"
+#include "error_codes.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 struct blisp_easy_transport {
   uint8_t type;  // 0 - memory, 1 - FILE file_handle
@@ -15,11 +21,6 @@ struct blisp_easy_transport {
       uint32_t current_position;
     } memory;
   } data;
-};
-
-enum blisp_easy_error {
-  BLISP_EASY_ERR_TRANSPORT_ERROR = -100,
-  BLISP_EASY_ERR_CHECK_IMAGE_FAILED = -101
 };
 
 typedef void (*blisp_easy_progress_callback)(uint32_t current_value,
@@ -67,6 +68,26 @@ blisp_return_t blisp_easy_flash_program(
     blisp_easy_progress_callback progress_callback);
 
 /**
+ * Works the same as blisp_easy_read except output is sent via callback instead
+ * of being written to a FILE.
+ *
+ * Passes `data_size` bytes from flash offset
+ * `flash_location` to `on_data`, one call per block of up to 64 KiB in address
+ * order. Retry failed blocks up to four times. If XIP SHA-256 is available,
+ * verify each block before passing it on. The read reply itself has no
+ * checksum.
+ *
+ * Returns BLISP_EASY_ERR_TRANSPORT_ERROR if `on_data` returns false.
+ */
+int32_t blisp_easy_flash_read_callback(
+    struct blisp_device* device,
+    uint32_t flash_location,
+    uint32_t data_size,
+    blisp_data_callback on_data,
+    void* user_data,
+    blisp_easy_progress_callback progress_callback);
+
+/**
  * Copy `data_size` bytes from flash offset `flash_location` to `output`.
  * Retry failed blocks up to four times. If XIP SHA-256 is available, verify
  * each block before writing it. The read reply itself has no checksum.
@@ -87,5 +108,9 @@ blisp_return_t blisp_easy_flash_verify(struct blisp_device* device,
                                        const uint8_t* data,
                                        uint32_t flash_location,
                                        uint32_t data_size);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif  // BLISP_BLISP_EASY_H

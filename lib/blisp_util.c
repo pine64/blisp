@@ -8,6 +8,7 @@
 #  include <time.h>
 #endif
 
+#include "blisp_protocol.h"
 #include "blisp_util.h"
 
 void sleep_ms(int milliseconds) {
@@ -18,6 +19,16 @@ void sleep_ms(int milliseconds) {
   ts.tv_sec = milliseconds / 1000;
   ts.tv_nsec = (milliseconds % 1000) * 1000000;
   nanosleep(&ts, NULL);
+#endif
+}
+
+uint64_t blisp_monotonic_ms(void) {
+#ifdef WIN32
+  return GetTickCount64();
+#else
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  return (uint64_t)now.tv_sec * 1000 + (uint64_t)now.tv_nsec / 1000000;
 #endif
 }
 

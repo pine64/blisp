@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "blisp_easy.h"
+#include "blisp_context.h"
+#include "blisp_protocol.h"
 #include "blisp_struct.h"
 #include "blisp_util.h"
 
@@ -30,23 +32,22 @@ static int blisp_easy_transport_read(
   }
 }
 
-static blisp_return_t blisp_easy_transport_size(
+// Bytes left to read, or a negative error.
+static int64_t blisp_easy_transport_size(
     struct blisp_easy_transport* transport) {
   if (transport->type == 0) {
     return transport->data.memory.data_size;
-  } else {
-    // TODO: Implement
-    printf("%s() Warning: calling non-implemented function\n", __func__);
-    return BLISP_ERR_NOT_IMPLEMENTED;
   }
-}
-
-static void blisp_easy_report_progress(blisp_easy_progress_callback callback,
-                                       uint32_t current_value,
-                                       uint32_t max_value) {
-  if (callback != NULL) {
-    callback(current_value, max_value);
+  FILE* file = transport->data.file_handle;
+  long position = ftell(file);
+  if (position < 0 || fseek(file, 0, SEEK_END) != 0) {
+    return BLISP_EASY_ERR_TRANSPORT_ERROR;
   }
+  long end = ftell(file);
+  if (fseek(file, position, SEEK_SET) != 0 || end < position) {
+    return BLISP_EASY_ERR_TRANSPORT_ERROR;
+  }
+  return (int64_t)end - position;
 }
 
 struct blisp_easy_transport blisp_easy_transport_new_from_file(FILE* file) {
@@ -85,23 +86,29 @@ int32_t blisp_easy_load_segment_data(
   uint8_t buffer[buffer_max_size];
 #endif
 
-  blisp_easy_report_progress(progress_callback, 0, segment_size);
+  const struct blisp_progress progress = {.callback = progress_callback,
+                                          .stage = BLISP_STAGE_PREPARE,
+                                          .total_bytes = segment_size};
+  blisp_update_progress(&progress, 0);
 
   while (sent_data < segment_size) {
     buffer_size = segment_size - sent_data;
     if (buffer_size > buffer_max_size) {
       buffer_size = buffer_max_size;
     }
-    blisp_easy_transport_read(segment_transport, buffer,
-                              buffer_size);  // TODO: Error Handling
+    if (blisp_is_cancelled()) {
+      return BLISP_ERR_CANCELLED;
+    }
+    ret = blisp_easy_transport_read(segment_transport, buffer, buffer_size);
+    if (ret < BLISP_OK) {
+      return ret;
+    }
     ret = blisp_device_load_segment_data(device, buffer, buffer_size);
     if (ret < BLISP_OK) {
-      // TODO: Error logging fprintf(stderr, "Failed to load segment data. (ret
-      // %d)\n", ret);
       return ret;
     }
     sent_data += buffer_size;
-    blisp_easy_report_progress(progress_callback, sent_data, segment_size);
+    blisp_update_progress(&progress, sent_data);
   }
   return BLISP_OK;
 }
@@ -113,12 +120,13 @@ int32_t blisp_easy_load_ram_image(
   int32_t ret;
 
   struct bfl_boot_header image_boot_header;
-  // TODO: Error handling
-  blisp_easy_transport_read(image_transport, &image_boot_header, 176);
+  ret = blisp_easy_transport_read(image_transport, &image_boot_header, 176);
+  if (ret < BLISP_OK) {
+    return ret;
+  }
 
   ret = blisp_device_load_boot_header(device, (uint8_t*)&image_boot_header);
   if (ret != BLISP_OK) {
-    // TODO: Error printing: fprintf(stderr, "Failed to load boot header.\n");
     return ret;
   }
 
@@ -126,17 +134,18 @@ int32_t blisp_easy_load_ram_image(
     for (uint8_t seg_index = 0;
          seg_index < image_boot_header.segment_info.segment_cnt; seg_index++) {
       struct blisp_segment_header segment_header = {0};
-      blisp_easy_transport_read(image_transport, &segment_header,
-                                16);  // TODO: Error handling
+      ret = blisp_easy_transport_read(image_transport, &segment_header, 16);
+      if (ret < BLISP_OK) {
+        return ret;
+      }
+      if (blisp_is_cancelled()) {
+        return BLISP_ERR_CANCELLED;
+      }
 
       ret = blisp_device_load_segment_header(device, &segment_header);
       if (ret != 0) {
-        // TODO: Error printing: fprintf(stderr, "Failed to load segment
-        // header.");
         return ret;
       }
-      // TODO: Info printing: printf("Flashing %d. segment\n", seg_index + 1);
-
       ret = blisp_easy_load_segment_data(device, segment_header.length,
                                          image_transport, progress_callback);
       if (ret != 0) {
@@ -145,9 +154,11 @@ int32_t blisp_easy_load_ram_image(
     }
   }
 
+  if (blisp_is_cancelled()) {
+    return BLISP_ERR_CANCELLED;
+  }
   ret = blisp_device_check_image(device);
   if (ret != BLISP_OK) {
-    // TODO: Error printing: fprintf(stderr, "Failed to check image.\n");
     return BLISP_EASY_ERR_CHECK_IMAGE_FAILED;
   }
 
@@ -159,7 +170,10 @@ int32_t blisp_easy_load_ram_app(
     struct blisp_easy_transport* app_transport,
     blisp_easy_progress_callback progress_callback) {
   int32_t ret;
-  // TODO: Rework
+  int64_t app_size = blisp_easy_transport_size(app_transport);
+  if (app_size < 0 || app_size > UINT32_MAX) {
+    return BLISP_EASY_ERR_TRANSPORT_ERROR;
+  }
   // region boot header fill
   struct bfl_boot_header boot_header;
   memcpy(boot_header.magiccode, "BFNP", 4);
@@ -310,13 +324,16 @@ int32_t blisp_easy_load_ram_app(
     return ret;
   }
 
+  if (blisp_is_cancelled()) {
+    return BLISP_ERR_CANCELLED;
+  }
   struct blisp_segment_header segment_header = {
       .dest_addr = device->chip->tcm_address,
-      .length = blisp_easy_transport_size(app_transport),
+      .length = (uint32_t)app_size,
       .reserved = 0,
       .crc32 = 0};
-  segment_header.crc32 = crc32_calculate(
-      &segment_header, 3 * sizeof(uint32_t));  // TODO: Make function
+  segment_header.crc32 =
+      crc32_calculate(&segment_header, 3 * sizeof(uint32_t));
 
   ret = blisp_device_load_segment_header(device, &segment_header);
   if (ret != 0) {
@@ -324,15 +341,8 @@ int32_t blisp_easy_load_ram_app(
     return ret;
   }
 
-  ret = blisp_easy_load_segment_data(device,
-                                     blisp_easy_transport_size(app_transport),
-                                     app_transport, progress_callback);
-  if (ret != 0) {
-    // TODO: Error printing
-    return ret;
-  }
-
-  return BLISP_OK;
+  return blisp_easy_load_segment_data(device, (uint32_t)app_size,
+                                      app_transport, progress_callback);
 }
 
 int32_t blisp_easy_flash_write(struct blisp_device* device,
@@ -340,6 +350,18 @@ int32_t blisp_easy_flash_write(struct blisp_device* device,
                                uint32_t flash_location,
                                uint32_t data_size,
                                blisp_easy_progress_callback progress_callback) {
+  const struct blisp_progress progress = {.callback = progress_callback,
+                                          .stage = BLISP_STAGE_WRITE,
+                                          .total_bytes = data_size};
+  return blisp_write_erased_flash(device, data_transport, flash_location,
+                                  data_size, &progress);
+}
+
+int32_t blisp_write_erased_flash(struct blisp_device* device,
+                                 struct blisp_easy_transport* data_transport,
+                                 uint32_t flash_location,
+                                 uint32_t data_size,
+                                 const struct blisp_progress* progress) {
   if (blisp_check_flash_range(device, flash_location, data_size)) {
     return BLISP_ERR_INVALID_COMMAND;
   }
@@ -357,27 +379,30 @@ int32_t blisp_easy_flash_write(struct blisp_device* device,
 #else
   uint8_t buffer[buffer_max_size];
 #endif
-  blisp_easy_report_progress(progress_callback, 0, data_size);
+  blisp_update_progress(progress, 0);
 
   while (sent_data < data_size) {
     buffer_size = data_size - sent_data;
     if (buffer_size > buffer_max_size) {
       buffer_size = buffer_max_size;
     }
+    if (blisp_is_cancelled()) {
+      return BLISP_ERR_CANCELLED;
+    }
     ret = blisp_easy_transport_read(data_transport, buffer, buffer_size);
     if (ret < BLISP_OK) {
-      fprintf(stderr, "Failed to read firmware chunk! (ret:%d)\n ", ret);
+      blisp_dlog("Failed to read firmware chunk! (ret:%d)", ret);
       return ret;
     }
 
     ret = blisp_device_flash_write(device, flash_location + sent_data, buffer,
                                    buffer_size);
     if (ret < BLISP_OK) {
-      fprintf(stderr, "Failed to write firmware! (ret:%d)\n ", ret);
+      blisp_dlog("Failed to write firmware! (ret:%d)", ret);
       return ret;
     }
     sent_data += buffer_size;
-    blisp_easy_report_progress(progress_callback, sent_data, data_size);
+    blisp_update_progress(progress, sent_data);
   }
   return BLISP_OK;
 }

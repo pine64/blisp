@@ -5,6 +5,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "blisp.h"
+#include "blisp_callbacks.h"
+#include "blisp_easy.h"
 
 // Geometry supported by the BL808 sector repair algorithm.
 #define BLISP_SECTOR_SIZE_BYTES (4 * 1024)
@@ -66,12 +68,59 @@ int blisp_receive_response_timeout(struct blisp_device* device,
  */
 void blisp_discard_input(struct blisp_device* device);
 
-// Drain stale bytes and, on BL808, confirm command mode and XIP exit.
+// Drain stale bytes and, on BL808, confirm command mode and XIP exit. Returns
+// BLISP_ERR_CANCELLED without touching the chip again once cancelled.
 blisp_return_t blisp_recover(struct blisp_device* device);
 
 // Sector repair checks for mismatches without logging each digest.
 blisp_return_t blisp_compare_flash(struct blisp_device* device,
                                    const uint8_t* data, uint32_t address,
                                    uint32_t size, bool report_mismatch);
+
+// Milliseconds from an arbitrary start, unaffected by wall clock changes.
+uint64_t blisp_monotonic_ms(void);
+
+// Latest blisp_monotonic_ms value for transferring `size_bytes` of flash data,
+// allowing for a slow link and very small replies.
+uint64_t blisp_transfer_deadline_ms(const struct blisp_device* device,
+                                    uint32_t size_bytes);
+bool blisp_is_past_deadline(uint64_t deadline_ms);
+
+// BLISP_ERR_CANCELLED once the active callbacks ask to stop, else BLISP_OK.
+blisp_return_t blisp_check_cancelled(void);
+
+// Repeating a cancelled or timed-out command would defeat the limit.
+static inline bool blisp_is_retryable(blisp_return_t error) {
+  return error != BLISP_ERR_CANCELLED && error != BLISP_ERR_TIMEOUT;
+}
+
+// Reports to both a caller's progress callback and the active callbacks.
+struct blisp_progress {
+  blisp_easy_progress_callback callback;  // May be NULL
+  blisp_stage_t stage;
+  uint32_t total_bytes;
+};
+
+// Reports progress to the caller's callback and the active callbacks.
+// Does nothing if `progress` is NULL.
+void blisp_update_progress(const struct blisp_progress* progress,
+                           uint32_t done_bytes);
+
+// Erases and programs flash using blisp_easy_flash_program's behavior.
+// Reports progress using the supplied `stage`.
+blisp_return_t blisp_program_flash(struct blisp_device* device,
+                                   const uint8_t* data,
+                                   uint32_t address,
+                                   uint32_t size_bytes,
+                                   blisp_stage_t stage,
+                                   blisp_easy_progress_callback callback);
+
+// Writes to previously erased flash using blisp_easy_flash_write's behavior.
+// Uses the supplied `progress` settings to control progress reporting.
+int32_t blisp_write_erased_flash(struct blisp_device* device,
+                                 struct blisp_easy_transport* transport,
+                                 uint32_t address,
+                                 uint32_t size_bytes,
+                                 const struct blisp_progress* progress);
 
 #endif  // BLISP_PROTOCOL_H

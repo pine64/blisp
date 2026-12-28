@@ -6,6 +6,10 @@
 #include "blisp_chip.h"
 #include "error_codes.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 struct blisp_segment_header {
   uint32_t dest_addr;
   uint32_t length;
@@ -32,7 +36,7 @@ struct blisp_device {
 
 struct blisp_boot_info {
   uint8_t boot_rom_version[4];
-  uint8_t chip_id[8];  // TODO: BL60X only 6 bytes
+  uint8_t chip_id[8];  // Only BL70x uses the last two bytes
   // Raw ef_sw_usage_0 word, zero if absent. See boot_efuse_sw_cfg0_t in
   // the SDK boot2_isp port for each chip.
   uint32_t sw_usage_0;
@@ -114,5 +118,9 @@ void blisp_device_close(struct blisp_device* device);
 
 blisp_return_t bl808_load_clock_para(struct blisp_device* device,
                                      bool irq_en, uint32_t baudrate);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

@@ -2,6 +2,7 @@
 #include "blisp_context.h"
 #include <stdarg.h>
 #include <stdio.h>
+#include "blisp_protocol.h"
 #include "blisp_util.h"
 
 #define LOG_LINE_MAX_BYTES 1024
@@ -62,4 +63,19 @@ void blisp_report_progress(blisp_stage_t stage, uint32_t done, uint32_t total) {
 bool blisp_is_cancelled(void) {
   return active_callbacks != NULL && active_callbacks->is_cancelled != NULL &&
          active_callbacks->is_cancelled(active_callbacks->user_data);
+}
+
+blisp_return_t blisp_check_cancelled(void) {
+  return blisp_is_cancelled() ? BLISP_ERR_CANCELLED : BLISP_OK;
+}
+
+void blisp_update_progress(const struct blisp_progress* progress,
+                           uint32_t done_bytes) {
+  if (progress == NULL) {
+    return;
+  }
+  if (progress->callback != NULL) {
+    progress->callback(done_bytes, progress->total_bytes);
+  }
+  blisp_report_progress(progress->stage, done_bytes, progress->total_bytes);
 }

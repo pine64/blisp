@@ -2,6 +2,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <string.h>
+#include "../blisp_context.h"
 #include "../blisp_protocol.h"
 #include "bl808_flash_table.h"
 #include "blisp_bl808_flash.h"
@@ -188,6 +189,9 @@ blisp_return_t bl808_flash_detect(struct blisp_device* device,
   }
 
   for (size_t i = 0; i < candidate_count; i++) {
+    if (blisp_is_cancelled()) {
+      return BLISP_ERR_CANCELLED;
+    }
     uint8_t jedec_id[BL808_JEDEC_ID_SIZE];
     blisp_return_t ret = set_flash_para(device, candidates[i], NULL);
     if (ret != BLISP_OK) {
