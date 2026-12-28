@@ -175,7 +175,7 @@ int32_t blisp_easy_load_ram_app(
     return BLISP_EASY_ERR_TRANSPORT_ERROR;
   }
   // region boot header fill
-  struct bfl_boot_header boot_header;
+  struct bfl_boot_header boot_header = {0};
   memcpy(boot_header.magiccode, "BFNP", 4);
   memcpy(boot_header.flashCfg.magiccode, "FCFG", 4);
   boot_header.revison = 0x01;
