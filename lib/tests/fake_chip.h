@@ -3,6 +3,7 @@
 #ifndef BLISP_FAKE_CHIP_H
 #define BLISP_FAKE_CHIP_H
 
+#include <gtest/gtest.h>
 #include <algorithm>
 #include <cstdint>
 #include <functional>
@@ -33,8 +34,13 @@ constexpr uint8_t kSetFlashPara = 0x3B;
 constexpr uint8_t kChipErase = 0x3C;
 constexpr uint8_t kXipReadSha = 0x3E;
 constexpr uint8_t kMemoryWrite = 0x50;
+constexpr uint8_t kMemoryRead = 0x51;
 constexpr uint8_t kXipReadStart = 0x60;
 constexpr uint8_t kXipReadFinish = 0x61;
+
+// HBN_RSV2, from the BL808 SDK's hbn_reg.h and HBN_Set_Hand_Off_Config
+constexpr uint32_t kHbnRsv2Address = 0x2000F108;
+constexpr uint32_t kUartBootRequest = 0x48400000;
 
 constexpr uint16_t kChipError = 0x0103;
 constexpr uint32_t kSectorSize = 0x1000;
@@ -105,7 +111,17 @@ struct FakeChip {
           state = State::kLoaderUnsynced;
           return {};
         }
+        if (read_u32(payload, 0) == kHbnRsv2Address) {
+          hbn_rsv2 = read_u32(payload, 4);
+        }
         return ok_response();
+      case kMemoryRead: {
+        EXPECT_EQ(read_u32(payload, 0), kHbnRsv2Address);
+        EXPECT_EQ(read_u32(payload, 4), 4u);
+        Bytes value(4);
+        blisp_store_u32_le(value.data(), hbn_rsv2);
+        return ok_response(value);
+      }
       case kReadJedecId:
         return ok_response(jedec_reply);
       case kFlashErase:
@@ -177,6 +193,7 @@ struct FakeChip {
   // V2, Macronix 8 Mbit.
   Bytes jedec_reply = {0xc2, 0x20, 0x14, 0x80};
   Bytes uploaded;
+  uint32_t hbn_rsv2 = 0;
   Bytes flash = Bytes(kFlashSize, 0xC3);
   std::vector<std::pair<uint32_t, uint32_t>> erased;
   // Runs after a command takes effect and may change the flash or the reply.

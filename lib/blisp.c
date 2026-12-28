@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include <blisp.h>
 #include <blisp_util.h>
+#include <inttypes.h>
 #include <libserialport.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,6 +30,16 @@
 #define HANDSHAKE_REPLY_BYTES 20
 #define COMMAND_HEADER_BYTES 4
 #define FLASH_ADDRESS_BYTES 4
+
+// BL808 SDK bl808_hbn.h and hbn_reg.h: HBN_RSV2 keeps its value across a system
+// reset. If its top byte is HBN_RELEASE_CORE_FLAG, HBN_HAND_OFF_SEL tells the
+// ROM where to boot from: 0 follows the boot pin and 1 forces UART (see
+// hal_reboot_config in the SDK's boot2_isp port).
+#define BL808_HBN_RSV2_ADDRESS 0x2000F108
+#define BL808_RELEASE_CORE_MASK (UINT32_C(0xFF) << 24)
+#define BL808_RELEASE_CORE_FLAG (UINT32_C(0x48) << 24)
+#define BL808_HAND_OFF_MASK (UINT32_C(3) << 22)
+#define BL808_HAND_OFF_UART (UINT32_C(1) << 22)
 
 // Allow the PLL to settle. Flash Cube User Guide §5 shows a similar delay.
 #define BL808_CLOCK_SETTLE_MS 120
@@ -745,7 +756,71 @@ blisp_return_t blisp_device_program_check(struct blisp_device* device) {
   return BLISP_OK;
 }
 
+static blisp_return_t read_memory_u32(struct blisp_device* device,
+                                      uint32_t address,
+                                      uint32_t* value) {
+  uint8_t payload[8];
+  blisp_store_u32_le(payload, address);
+  blisp_store_u32_le(payload + 4, sizeof(*value));
+  blisp_return_t ret = blisp_send_command(device, BLISP_CMD_MEM_READ, payload,
+                                          sizeof(payload), true);
+  if (ret != BLISP_OK) {
+    return ret;
+  }
+  int received = blisp_receive_response(device, true);
+  if (received < 0) {
+    return (blisp_return_t)received;
+  }
+  if (received != (int)sizeof(*value)) {
+    blisp_dlog("Expected %zu bytes of memory at 0x%08" PRIX32 ", got %d",
+               sizeof(*value), address, received);
+    return BLISP_ERR_INVALID_RESPONSE;
+  }
+  *value = blisp_load_u32_le(device->rx_buffer);
+  return BLISP_OK;
+}
+
+// Firmware can enter the ROM by forcing a UART boot, and a reset alone would
+// return there. Let the boot pin decide again.
+static blisp_return_t clear_bl808_uart_boot(struct blisp_device* device) {
+  uint32_t current;
+  blisp_return_t ret =
+      read_memory_u32(device, BL808_HBN_RSV2_ADDRESS, &current);
+  if (ret != BLISP_OK) {
+    blisp_dlog("Failed to read the BL808 boot source, ret: %d", ret);
+    return ret;
+  }
+  if ((current & BL808_RELEASE_CORE_MASK) != BL808_RELEASE_CORE_FLAG ||
+      (current & BL808_HAND_OFF_MASK) != BL808_HAND_OFF_UART) {
+    return BLISP_OK;
+  }
+
+  // The other bits hold unrelated retained state.
+  uint32_t cleared = current & ~BL808_HAND_OFF_MASK;
+  uint32_t actual = current;
+  ret = blisp_device_write_memory(device, BL808_HBN_RSV2_ADDRESS, cleared,
+                                  true);
+  if (ret == BLISP_OK) {
+    ret = read_memory_u32(device, BL808_HBN_RSV2_ADDRESS, &actual);
+  }
+  if (ret == BLISP_OK && actual != cleared) {
+    ret = BLISP_ERR_VERIFY_FAILED;
+  }
+  if (ret != BLISP_OK) {
+    blisp_dlog("Failed to clear the BL808 UART boot request, ret: %d", ret);
+  }
+  return ret;
+}
+
 blisp_return_t blisp_device_reset(struct blisp_device* device) {
+  if (device->chip->type == BLISP_CHIP_BL808) {
+    blisp_return_t boot_ret = clear_bl808_uart_boot(device);
+    if (boot_ret != BLISP_OK) {
+      return boot_ret;
+    }
+  }
+  // Intentionally continue to the common reset command: clearing the BL808
+  // UART boot request only selects the boot source for the next reset.
   blisp_return_t ret = blisp_send_command(device, 0x21, NULL, 0, true);
   if (ret < 0)
     return ret;

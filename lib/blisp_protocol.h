@@ -26,11 +26,17 @@ enum blisp_command {
   BLISP_CMD_FLASH_SET_PARA = 0x3B,
   BLISP_CMD_FLASH_CHIPERASE = 0x3C,
   BLISP_CMD_FLASH_XIP_READSHA = 0x3E,
+  BLISP_CMD_MEM_READ = 0x51,
   BLISP_CMD_XIP_READ_START = 0x60,
   BLISP_CMD_XIP_READ_FINISH = 0x61,
 };
 
 // ISP payloads use little-endian words at potentially unaligned offsets.
+static inline uint32_t blisp_load_u32_le(const uint8_t* source) {
+  return (uint32_t)source[0] | (uint32_t)source[1] << 8 |
+         (uint32_t)source[2] << 16 | (uint32_t)source[3] << 24;
+}
+
 static inline void blisp_store_u32_le(uint8_t* destination, uint32_t value) {
   destination[0] = (uint8_t)(value & 0xFF);
   destination[1] = (uint8_t)((value >> 8) & 0xFF);
