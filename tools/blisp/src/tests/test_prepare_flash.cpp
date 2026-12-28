@@ -10,7 +10,7 @@ extern "C" {
 }
 
 static const char kTestConf[] =
-    SOURCE_DIR "/tools/blisp/src/file_parsers/flash_config/tests/test.conf";
+    SOURCE_DIR "/lib/tests/data/test.conf";
 
 static constexpr uint8_t kGetBootInfo = 0x10;
 static constexpr size_t kInterfaceSize = 4;

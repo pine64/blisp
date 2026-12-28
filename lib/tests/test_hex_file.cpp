@@ -1,7 +1,7 @@
 // Intel hex file parser test
 
 #include <gtest/gtest.h>
-#include "../../../tests/firmware_files.h"
+#include "firmware_files.h"
 #include "hex_file.h"
 #include "parse_file.h"
 
@@ -10,7 +10,7 @@ TEST(HEX_FILE_PARSER, ParseTestFile) {
   size_t payload_size = 0;
   size_t payload_address = 0;
   int res = hex_file_parse(SOURCE_DIR
-                           "/tools/blisp/src/file_parsers/hex/tests/test.hex",
+                           "/lib/tests/data/test.hex",
                            &payload, &payload_size, &payload_address);
   // Shall return 0 on success
   ASSERT_EQ(res, 0);
@@ -96,6 +96,16 @@ TEST_F(HexRecords, HandlesMaximumRecordAtSegmentBase) {
                   hex_record(HEX_RECORD_DATA, 1, data)),
             0);
   EXPECT_EQ(address, 0xFFFF1u);
+  ASSERT_EQ(size, data.size());
+  EXPECT_TRUE(std::equal(data.begin(), data.end(), payload));
+}
+
+TEST_F(HexRecords, ReadsFilesLargerThanTheInitialBuffer) {
+  std::vector<uint8_t> data(20000);
+  for (size_t i = 0; i < data.size(); i++) {
+    data[i] = static_cast<uint8_t>(i * 7);
+  }
+  ASSERT_EQ(parse(hex_section(0x23000000, data)), 0);
   ASSERT_EQ(size, data.size());
   EXPECT_TRUE(std::equal(data.begin(), data.end(), payload));
 }

@@ -5,11 +5,16 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include "../blisp_context.h"
+#include "parse_file.h"
 
 #define SECTION_HEADER "[FLASH_CFG]"
 // Maximum line length excludes comments but includes the trailing NUL.
 #define LINE_BUFFER_SIZE 256
+// Longer than any entry of config_keys, including a separator.
+#define KEY_NAME_MAX_BYTES 32
 
 struct config_key {
   const char* name;
@@ -102,7 +107,9 @@ static const struct config_key config_keys[] = {
 #define CONFIG_KEY_COUNT (sizeof(config_keys) / sizeof(config_keys[0]))
 
 struct parser {
-  const char* path;
+  const char* name;  // Of the input, for messages
+  const uint8_t* next;
+  const uint8_t* end;
   unsigned int line_number;          // Counted from 1
   unsigned int section_line_number;  // 0 until the section header is found
   // First definition of each key, or zero if missing.
@@ -123,15 +130,20 @@ enum number_status {
   NUMBER_OUT_OF_RANGE,
 };
 
-static enum line_status read_line(FILE* file, char line[LINE_BUFFER_SIZE]) {
+static int read_char(struct parser* parser) {
+  return parser->next == parser->end ? EOF : *parser->next++;
+}
+
+static enum line_status read_line(struct parser* parser,
+                                  char line[LINE_BUFFER_SIZE]) {
   enum line_status status = LINE_OK;
   size_t length = 0;
   bool in_comment = false;
-  int c = fgetc(file);
+  int c = read_char(parser);
   if (c == EOF) {
     return LINE_END_OF_FILE;
   }
-  for (; c != EOF && c != '\n'; c = fgetc(file)) {
+  for (; c != EOF && c != '\n'; c = read_char(parser)) {
     if (c == '#') {
       in_comment = true;
     }
@@ -222,14 +234,14 @@ static void store_value(struct bl808_spi_flash_cfg_t* cfg,
 
 static bool parse_section(struct parser* parser, const char* header) {
   if (strcmp(header, SECTION_HEADER) != 0) {
-    fprintf(stderr, "%s:%u: unknown section '%s', expected %s\n", parser->path,
-            parser->line_number, header, SECTION_HEADER);
+    blisp_log(BLISP_LOG_ERROR, "%s:%u: unknown section '%s', expected %s",
+              parser->name, parser->line_number, header, SECTION_HEADER);
     return false;
   }
   if (parser->section_line_number != 0) {
-    fprintf(stderr, "%s:%u: duplicate section %s, first on line %u\n",
-            parser->path, parser->line_number, SECTION_HEADER,
-            parser->section_line_number);
+    blisp_log(BLISP_LOG_ERROR, "%s:%u: duplicate section %s, first on line %u",
+              parser->name, parser->line_number, SECTION_HEADER,
+              parser->section_line_number);
     return false;
   }
   parser->section_line_number = parser->line_number;
@@ -239,34 +251,34 @@ static bool parse_section(struct parser* parser, const char* header) {
 static bool parse_key_value(struct parser* parser, char* line) {
   char* separator = strchr(line, '=');
   if (separator == NULL) {
-    fprintf(stderr, "%s:%u: expected 'key=value', got '%s'\n", parser->path,
-            parser->line_number, line);
+    blisp_log(BLISP_LOG_ERROR, "%s:%u: expected 'key=value', got '%s'",
+              parser->name, parser->line_number, line);
     return false;
   }
   *separator = '\0';
   const char* name = trim(line);
   const char* text = trim(separator + 1);
   if (*name == '\0') {
-    fprintf(stderr, "%s:%u: missing key before '=%s'\n", parser->path,
-            parser->line_number, text);
+    blisp_log(BLISP_LOG_ERROR, "%s:%u: missing key before '=%s'", parser->name,
+              parser->line_number, text);
     return false;
   }
   if (parser->section_line_number == 0) {
-    fprintf(stderr, "%s:%u: key '%s' is before the %s section\n", parser->path,
-            parser->line_number, name, SECTION_HEADER);
+    blisp_log(BLISP_LOG_ERROR, "%s:%u: key '%s' is before the %s section",
+              parser->name, parser->line_number, name, SECTION_HEADER);
     return false;
   }
 
   size_t index;
   if (!find_key(name, &index)) {
-    fprintf(stderr, "%s:%u: unknown key '%s'\n", parser->path,
-            parser->line_number, name);
+    blisp_log(BLISP_LOG_ERROR, "%s:%u: unknown key '%s'", parser->name,
+              parser->line_number, name);
     return false;
   }
   if (parser->key_line_numbers[index] != 0) {
-    fprintf(stderr, "%s:%u: duplicate key '%s', first set on line %u\n",
-            parser->path, parser->line_number, name,
-            parser->key_line_numbers[index]);
+    blisp_log(BLISP_LOG_ERROR,
+              "%s:%u: duplicate key '%s', first set on line %u", parser->name,
+              parser->line_number, name, parser->key_line_numbers[index]);
     return false;
   }
 
@@ -277,17 +289,17 @@ static bool parse_key_value(struct parser* parser, char* line) {
     case NUMBER_OK:
       break;
     case NUMBER_MALFORMED:
-      fprintf(stderr,
-              "%s:%u: value '%s' of key '%s' is not a decimal or 0x "
-              "prefixed hexadecimal number\n",
-              parser->path, parser->line_number, text, name);
+      blisp_log(BLISP_LOG_ERROR,
+                "%s:%u: value '%s' of key '%s' is not a decimal or 0x "
+                "prefixed hexadecimal number",
+                parser->name, parser->line_number, text, name);
       return false;
     case NUMBER_OUT_OF_RANGE:
-      fprintf(stderr,
-              "%s:%u: value '%s' of key '%s' is out of range, the maximum is "
-              "%u (0x%X)\n",
-              parser->path, parser->line_number, text, name, (unsigned int)max,
-              (unsigned int)max);
+      blisp_log(BLISP_LOG_ERROR,
+                "%s:%u: value '%s' of key '%s' is out of range, the maximum is "
+                "%u (0x%X)",
+                parser->name, parser->line_number, text, name,
+                (unsigned int)max, (unsigned int)max);
       return false;
   }
 
@@ -298,41 +310,42 @@ static bool parse_key_value(struct parser* parser, char* line) {
 
 static bool check_all_keys_set(const struct parser* parser) {
   if (parser->section_line_number == 0) {
-    fprintf(stderr, "%s: no %s section\n", parser->path, SECTION_HEADER);
+    blisp_log(BLISP_LOG_ERROR, "%s: no %s section", parser->name,
+              SECTION_HEADER);
     return false;
   }
-  bool all_set = true;
+  char missing[CONFIG_KEY_COUNT * KEY_NAME_MAX_BYTES + 1];
+  size_t length = 0;
   for (size_t i = 0; i < CONFIG_KEY_COUNT; i++) {
     if (parser->key_line_numbers[i] == 0) {
-      if (all_set) {
-        fprintf(stderr, "%s: missing keys:", parser->path);
-      }
-      fprintf(stderr, " %s", config_keys[i].name);
-      all_set = false;
+      length += (size_t)snprintf(missing + length, KEY_NAME_MAX_BYTES, " %s",
+                                 config_keys[i].name);
     }
   }
-  if (!all_set) {
-    fputc('\n', stderr);
+  if (length != 0) {
+    blisp_log(BLISP_LOG_ERROR, "%s: missing keys:%s", parser->name, missing);
+    return false;
   }
-  return all_set;
+  return true;
 }
 
-static bool parse_lines(struct parser* parser, FILE* file) {
+static bool parse_lines(struct parser* parser) {
   char buffer[LINE_BUFFER_SIZE];
   for (;;) {
-    enum line_status status = read_line(file, buffer);
+    enum line_status status = read_line(parser, buffer);
     if (status == LINE_END_OF_FILE) {
       return true;
     }
     parser->line_number++;
     if (status == LINE_TOO_LONG) {
-      fprintf(stderr, "%s:%u: line is longer than %d characters\n",
-              parser->path, parser->line_number, LINE_BUFFER_SIZE - 1);
+      blisp_log(BLISP_LOG_ERROR, "%s:%u: line is longer than %d characters",
+                parser->name, parser->line_number, LINE_BUFFER_SIZE - 1);
       return false;
     }
     if (status == LINE_HAS_NUL) {
-      fprintf(stderr, "%s:%u: line has a NUL character, is this a text file?\n",
-              parser->path, parser->line_number);
+      blisp_log(BLISP_LOG_ERROR,
+                "%s:%u: line has a NUL character, is this a text file?",
+                parser->name, parser->line_number);
       return false;
     }
 
@@ -348,26 +361,42 @@ static bool parse_lines(struct parser* parser, FILE* file) {
   }
 }
 
+blisp_return_t blisp_flash_config_parse_bytes(
+    const char* name,
+    const uint8_t* data,
+    size_t size_bytes,
+    struct bl808_spi_flash_cfg_t* cfg) {
+  struct parser parser = {.name = name, .next = data, .end = data + size_bytes};
+  if (!parse_lines(&parser) || !check_all_keys_set(&parser)) {
+    return BLISP_ERR_INVALID_FILE;
+  }
+  *cfg = parser.cfg;
+  return BLISP_OK;
+}
+
 blisp_return_t flash_config_file_parse(const char* file_path_on_disk,
                                        struct bl808_spi_flash_cfg_t* cfg) {
   FILE* file = fopen(file_path_on_disk, "r");
   if (file == NULL) {
-    fprintf(stderr, "Could not open flash config file %s for reading\n",
-            file_path_on_disk);
+    blisp_log(BLISP_LOG_ERROR,
+              "Could not open flash config file %s for reading",
+              file_path_on_disk);
     return BLISP_ERR_CANT_OPEN_FILE;
   }
 
-  struct parser parser = {.path = file_path_on_disk};
-  bool ok = parse_lines(&parser, file);
-  if (ok && ferror(file)) {
-    fprintf(stderr, "Could not read flash config file %s\n", file_path_on_disk);
-    ok = false;
-  }
+  uint8_t* contents = NULL;
+  size_t size_bytes = 0;
+  int read_result = blisp_read_stream(file, &contents, &size_bytes);
   fclose(file);
-
-  if (!ok || !check_all_keys_set(&parser)) {
+  if (read_result != 0) {
+    blisp_log(BLISP_LOG_ERROR, "Could not read flash config file %s",
+              file_path_on_disk);
     return BLISP_ERR_UNKNOWN;
   }
-  *cfg = parser.cfg;
-  return BLISP_OK;
+
+  blisp_return_t ret = blisp_flash_config_parse_bytes(
+      file_path_on_disk, contents, size_bytes, cfg);
+  free(contents);
+  // The CLI's exit code for a rejected config file.
+  return ret == BLISP_ERR_INVALID_FILE ? BLISP_ERR_UNKNOWN : ret;
 }

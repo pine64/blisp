@@ -2,8 +2,11 @@
 // Created by ralim on 25/09/22.
 //
 #include "dfu_file.h"
+#include <inttypes.h>
 #include <stdbool.h>
 #include <stdlib.h>
+#include "../blisp_context.h"
+#include "blisp_util.h"
 #include "parse_file.h"
 
 #if defined(_MSC_VER)
@@ -15,8 +18,6 @@
 #define LPCDFU_PREFIX_LENGTH 16
 
 struct dfu_file {
-  /* File name */
-  const char* name;
   /* Pointer to file loaded into memory */
   const uint8_t* firmware;
   /* Different sizes */
@@ -26,17 +27,13 @@ struct dfu_file {
     int prefix;
     int suffix;
   } size;
+  /* The suffix is intact but declares a length that cannot be right */
+  bool bad_suffix_length;
   /* From prefix fields */
   uint32_t lmdfu_address;
   /* From prefix fields */
   uint32_t prefix_type;
-
-  /* From DFU suffix fields */
-  uint32_t dwCRC;
-  uint16_t bcdDFU;
-  uint16_t idVendor;
-  uint16_t idProduct;
-  uint16_t bcdDevice;
+  struct blisp_dfu_suffix suffix;
 };
 
 enum prefix_type {
@@ -53,23 +50,31 @@ static struct dfu_file parse_dfu_suffix(const uint8_t* file_contents,
 #define TARGET_PREFIX_BYTES 274u
 #define ELEMENT_HEADER_BYTES 8u
 
+static uint16_t read_le16(const uint8_t* data) {
+  return (uint16_t)((uint16_t)data[0] | (uint16_t)data[1] << 8);
+}
+
 static uint32_t read_le32(const uint8_t* data) {
   return (uint32_t)data[0] | (uint32_t)data[1] << 8 |
          (uint32_t)data[2] << 16 | (uint32_t)data[3] << 24;
 }
 
-int dfu_file_parse(const char* file_path_on_disk,
-                   uint8_t** payload,
-                   size_t* payload_length,
-                   size_t* payload_address) {
+int blisp_dfu_parse_bytes(const uint8_t* data,
+                          size_t size_bytes,
+                          uint8_t** payload,
+                          size_t* payload_length,
+                          size_t* payload_address,
+                          struct blisp_dfu_suffix* suffix) {
+  if (suffix != NULL) {
+    *suffix = (struct blisp_dfu_suffix){0};
+  }
   *payload = NULL;
   *payload_length = 0;
-  uint8_t* contents = NULL;
-  ssize_t size = get_file_contents(file_path_on_disk, &contents);
-  if (size < 0) {
-    return (int)size;
+  *payload_address = 0;
+  struct dfu_file file = parse_dfu_suffix(data, size_bytes);
+  if (file.bad_suffix_length) {
+    return PARSED_ERROR_BAD_DFU_SUFFIX_LENGTH;
   }
-  struct dfu_file file = parse_dfu_suffix(contents, (size_t)size);
   const uint8_t* target = file.firmware;
   size_t remaining = file.size.firmware;
   while (remaining >= TARGET_PREFIX_BYTES && memcmp(target, "Target", 6) == 0) {
@@ -89,19 +94,56 @@ int dfu_file_parse(const char* file_path_on_disk,
       if (length != target_size - ELEMENT_HEADER_BYTES) {
         break;
       }
-      *payload_address = read_le32(element);
+      *payload = malloc(length);
+      if (*payload == NULL) {
+        return PARSED_ERROR_OUT_OF_MEMORY;
+      }
+      memcpy(*payload, element + ELEMENT_HEADER_BYTES, length);
       *payload_length = length;
-      memmove(contents, element + ELEMENT_HEADER_BYTES, length);
-      *payload = contents;
+      *payload_address = read_le32(element);
+      if (suffix != NULL) {
+        *suffix = file.suffix;
+      }
       return 0;
     }
     target += TARGET_PREFIX_BYTES + (size_t)target_size;
     remaining -= target_size;
   }
-  fprintf(stderr, "Invalid or unsupported DFU firmware in %s\n",
-          file_path_on_disk);
-  free(contents);
   return PARSED_ERROR_BAD_DFU;
+}
+
+int dfu_file_parse(const char* file_path_on_disk,
+                   uint8_t** payload,
+                   size_t* payload_length,
+                   size_t* payload_address,
+                   struct blisp_dfu_suffix* suffix) {
+  if (suffix != NULL) {
+    *suffix = (struct blisp_dfu_suffix){0};
+  }
+  *payload = NULL;
+  *payload_length = 0;
+  uint8_t* contents = NULL;
+  ssize_t size = get_file_contents(file_path_on_disk, &contents);
+  if (size < 0) {
+    return (int)size;
+  }
+  int res = blisp_dfu_parse_bytes(contents, (size_t)size, payload,
+                                  payload_length, payload_address, suffix);
+  if (res == PARSED_ERROR_BAD_DFU_SUFFIX_LENGTH) {
+    // The CLI prints both messages on one line.
+    int suffix_length = contents[size - DFU_SUFFIX_LENGTH + 11];
+    blisp_log(BLISP_LOG_ERROR,
+              "%s DFU suffix length %d"
+              "Invalid or unsupported DFU firmware in %s",
+              suffix_length < DFU_SUFFIX_LENGTH ? "Unsupported" : "Invalid",
+              suffix_length, file_path_on_disk);
+    res = PARSED_ERROR_BAD_DFU;
+  } else if (res == PARSED_ERROR_BAD_DFU) {
+    blisp_log(BLISP_LOG_ERROR, "Invalid or unsupported DFU firmware in %s",
+              file_path_on_disk);
+  }
+  free(contents);
+  return res;
 }
 
 // Returns false when the prefix is truncated or its lengths are inconsistent.
@@ -120,7 +162,7 @@ static bool probe_prefix(struct dfu_file* file) {
     file->size.prefix = 11;
     file->prefix_type = DFUSE_PREFIX;
     uint8_t numTargets = prefix[10];
-    printf("Number DFU Targets: %d\n", numTargets);
+    blisp_log(BLISP_LOG_INFO, "Number DFU Targets: %d", numTargets);
   }
   if ((prefix[0] == 0x01) && (prefix[1] == 0x00)) {
     uint32_t payload_length = read_le32(prefix + 4);
@@ -151,7 +193,6 @@ static struct dfu_file parse_dfu_suffix(const uint8_t* file_contents,
   output.size.total = file_contents_length;
   /* Check for possible DFU file suffix by trying to parse one */
 
-  uint32_t crc = 0xffffffff;
   const uint8_t* dfu_suffix;
 
   if (file_contents_length < DFU_SUFFIX_LENGTH) {
@@ -165,15 +206,11 @@ static struct dfu_file parse_dfu_suffix(const uint8_t* file_contents,
     output.size.firmware = 0;
     return output;
   }
-  // Calculate contents CRC32
-  for (size_t i = 0; i < file_contents_length - 4; i++) {
-    crc = crc32_byte(crc, file_contents[i]);
-  }
-
-  output.dwCRC = read_le32(dfu_suffix + 12);
-
-  if (output.dwCRC != crc) {
-
+  // The suffix ends in the CRC-32 of everything before it, without the final
+  // inversion that crc32_calculate applies.
+  output.suffix.dwCRC = read_le32(dfu_suffix + 12);
+  if (output.suffix.dwCRC !=
+      ~crc32_calculate(file_contents, file_contents_length - 4)) {
     output.size.firmware = 0;
     return output;
   }
@@ -181,25 +218,19 @@ static struct dfu_file parse_dfu_suffix(const uint8_t* file_contents,
   /* At this point we believe we have a DFU suffix
      so we require further checks to succeed */
 
-  output.bcdDFU = (dfu_suffix[7] << 8) + dfu_suffix[6];
-
   output.size.suffix = dfu_suffix[11];
 
-  if (output.size.suffix < DFU_SUFFIX_LENGTH) {
-    fprintf(stderr, "Unsupported DFU suffix length %d", output.size.suffix);
-    output.size.firmware = 0;
+  if (output.size.suffix < DFU_SUFFIX_LENGTH ||
+      (size_t)output.size.suffix > file_contents_length) {
+    output.bad_suffix_length = true;
     return output;
   }
 
-  if ((size_t)output.size.suffix > file_contents_length) {
-    fprintf(stderr, "Invalid DFU suffix length %d", output.size.suffix);
-    output.size.firmware = 0;
-    return output;
-  }
-
-  output.idVendor = (dfu_suffix[5] << 8) + dfu_suffix[4];
-  output.idProduct = (dfu_suffix[3] << 8) + dfu_suffix[2];
-  output.bcdDevice = (dfu_suffix[1] << 8) + dfu_suffix[0];
+  // USB DFU 1.1, Appendix A: the five numeric suffix fields are little endian.
+  output.suffix.bcdDevice = read_le16(dfu_suffix);
+  output.suffix.idProduct = read_le16(dfu_suffix + 2);
+  output.suffix.idVendor = read_le16(dfu_suffix + 4);
+  output.suffix.bcdDFU = read_le16(dfu_suffix + 6);
 
   if (!probe_prefix(&output)) {
     return output;
@@ -207,23 +238,20 @@ static struct dfu_file parse_dfu_suffix(const uint8_t* file_contents,
 
   if (output.size.prefix) {
     const uint8_t* data = file_contents;
-    if (output.prefix_type == DFUSE_PREFIX) {
-    } else if (output.prefix_type == LMDFU_PREFIX) {
-      printf(
-          "Possible TI Stellaris DFU prefix with "
-          "the following properties\n"
-          "Address:        0x%08x\n"
-          "Payload length: %u\n",
-          output.lmdfu_address,
-          read_le32(data + 4));
+    if (output.prefix_type == LMDFU_PREFIX) {
+      blisp_log(BLISP_LOG_INFO,
+                "Possible TI Stellaris DFU prefix with "
+                "the following properties");
+      blisp_log(BLISP_LOG_INFO, "Address:        0x%08" PRIx32,
+                output.lmdfu_address);
+      blisp_log(BLISP_LOG_INFO, "Payload length: %" PRIu32,
+                read_le32(data + 4));
     } else if (output.prefix_type == LPCDFU_UNENCRYPTED_PREFIX) {
-      printf(
-          "Possible unencrypted NXP LPC DFU prefix with "
-          "the following properties\n"
-          "Payload length: %d kiByte\n",
-          data[2] >> 1 | (data[3] << 7));
-    } else {
-      fprintf(stderr, "Unknown DFU prefix type");
+      blisp_log(BLISP_LOG_INFO,
+                "Possible unencrypted NXP LPC DFU prefix with "
+                "the following properties");
+      blisp_log(BLISP_LOG_INFO, "Payload length: %d kiByte",
+                data[2] >> 1 | (data[3] << 7));
     }
     output.firmware =
         output.firmware + output.size.prefix;  // shift past prefix

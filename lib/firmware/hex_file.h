@@ -8,16 +8,11 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "error_codes.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-// Error codes specific to hex parsing
-#define HEX_PARSE_ERROR_INVALID_FORMAT -0x2001
-#define HEX_PARSE_ERROR_CHECKSUM -0x2002
-#define HEX_PARSE_ERROR_UNSUPPORTED_RECORD -0x2003
-#define HEX_PARSE_ERROR_TOO_LARGE -0x2004
 
 // Intel HEX record types
 typedef enum {
@@ -41,6 +36,13 @@ int hex_file_parse(const char* file_path_on_disk,
                    uint8_t** payload,
                    size_t* payload_length,
                    size_t* payload_address);
+
+// As above, for a file in memory. No trailing newline or NUL is needed.
+int blisp_hex_parse_bytes(const uint8_t* data,
+                          size_t size_bytes,
+                          uint8_t** payload,
+                          size_t* payload_length,
+                          size_t* payload_address);
 
 #ifdef __cplusplus
 };

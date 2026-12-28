@@ -3,6 +3,27 @@
 
 static_assert(BLISP_EASY_ERR_CHECK_IMAGE_FAILED == -101,
               "Keep the easy API error value stable.");
+static_assert(PARSED_ERROR_INVALID_FILETYPE == -0x1000 &&
+                  PARSED_ERROR_CANT_OPEN_FILE == -0x1001 &&
+                  PARSED_ERROR_BAD_DFU == -0x1002 &&
+                  PARSED_ERROR_TOO_BIG == -0x1003 &&
+                  PARSED_ERROR_OUT_OF_MEMORY == -0x1004 &&
+                  PARSED_ERROR_BAD_DFU_SUFFIX_LENGTH == -0x1005,
+              "Keep firmware parser error values stable.");
+static_assert(HEX_PARSE_ERROR_INVALID_FORMAT == -0x2001 &&
+                  HEX_PARSE_ERROR_CHECKSUM == -0x2002 &&
+                  HEX_PARSE_ERROR_UNSUPPORTED_RECORD == -0x2003 &&
+                  HEX_PARSE_ERROR_TOO_LARGE == -0x2004 &&
+                  HEX_PARSE_ERROR_OUT_OF_MEMORY == -1,
+              "Keep HEX parser error values stable.");
+static_assert(FLASH_LAYOUT_OK == 0 && FLASH_LAYOUT_EMPTY == 1 &&
+                  FLASH_LAYOUT_OUT_OF_RANGE == 2 &&
+                  FLASH_LAYOUT_HEADER_WITHOUT_CODE == 3 &&
+                  FLASH_LAYOUT_HEADER_MISPLACED == 4 &&
+                  FLASH_LAYOUT_HEADER_INVALID == 5 &&
+                  FLASH_LAYOUT_HEADER_MISSING == 6,
+              "Keep flash-layout result values stable.");
+
 #include "blisp_session.h"
 
 constexpr blisp_return_t kTransportError = BLISP_EASY_ERR_TRANSPORT_ERROR;

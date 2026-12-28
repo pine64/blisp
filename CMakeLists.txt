@@ -29,6 +29,22 @@ set(BLISP_CORE_SOURCES
         ${CMAKE_SOURCE_DIR}/lib/chip/blisp_chip_bl70x.c
         ${CMAKE_SOURCE_DIR}/lib/chip/blisp_chip_bl808.c)
 
+# Internal to the library and the CLI
+set(BLISP_FIRMWARE_SOURCES
+        ${CMAKE_SOURCE_DIR}/lib/firmware/bin_file.c
+        ${CMAKE_SOURCE_DIR}/lib/firmware/dfu_file.c
+        ${CMAKE_SOURCE_DIR}/lib/firmware/flash_config_file.c
+        ${CMAKE_SOURCE_DIR}/lib/firmware/flash_layout.c
+        ${CMAKE_SOURCE_DIR}/lib/firmware/get_file_contents.c
+        ${CMAKE_SOURCE_DIR}/lib/firmware/hex_file.c
+        ${CMAKE_SOURCE_DIR}/lib/firmware/parse_file.c)
+list(APPEND BLISP_CORE_SOURCES ${BLISP_FIRMWARE_SOURCES})
+if (NOT CMAKE_C_COMPILER_ID MATCHES "MSVC")
+  # Keep generic names such as get_file_contents out of the shared library's ABI.
+  set_source_files_properties(${BLISP_FIRMWARE_SOURCES} PROPERTIES
+          COMPILE_OPTIONS -fvisibility=hidden)
+endif()
+
 add_library(libblisp_obj OBJECT ${BLISP_CORE_SOURCES})
 
 target_include_directories(libblisp_obj PRIVATE ${CMAKE_SOURCE_DIR}/include/)
@@ -162,8 +178,5 @@ if(COMPILE_TESTS)
     target_link_libraries(GTest::GTest INTERFACE gtest_main)
 
     add_subdirectory(lib/tests)
-    add_subdirectory(tools/blisp/src/file_parsers/dfu/tests)
-    add_subdirectory(tools/blisp/src/file_parsers/flash_config/tests)
-    add_subdirectory(tools/blisp/src/file_parsers/hex/tests)
     add_subdirectory(tools/blisp/src/tests)
 endif(COMPILE_TESTS)
