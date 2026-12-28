@@ -13,9 +13,33 @@ static constexpr size_t kUsbPacketSize = 32;
 static constexpr uint32_t kBaudRate = 460800;
 
 uint64_t fake_time_ms = 0;
+std::vector<FakeListedPort> fake_listed_ports;
+int fake_list_result = SP_ERR_SUPP;
+int fake_open_list_count = 0;
+
+static FakeSerialPort usb_port;
+static FakeSerialPort uart_port;
+
+FakeSerialPort& fake_named_port(const std::string& name) {
+  return name == "usb-isp" ? usb_port : uart_port;
+}
 
 static FakeSerialPort& fake(struct sp_port* port) {
   return *reinterpret_cast<FakeSerialPort*>(port);
+}
+
+static const FakeListedPort* find_listed(const struct sp_port* port) {
+  for (const FakeListedPort& listed : fake_listed_ports) {
+    if (reinterpret_cast<const struct sp_port*>(&listed) == port) {
+      return &listed;
+    }
+  }
+  return nullptr;
+}
+
+static void deliver_handshake_reply(FakeSerialPort& self) {
+  self.queue(self.handshake_reply);
+  self.handshake_reply.clear();
 }
 
 Bytes ok_response() {
@@ -76,7 +100,7 @@ enum sp_return sp_blocking_write(struct sp_port* port,
   } else {
     fake(port).other_writes.emplace_back(bytes, bytes + count);
     if (count > 0 && bytes[0] == 'U' && fake(port).on_handshake) {
-      fake(port).queue(fake(port).on_handshake());
+      fake(port).handshake_reply = fake(port).on_handshake();
     }
   }
   return static_cast<enum sp_return>(count);
@@ -88,6 +112,10 @@ enum sp_return sp_blocking_read(struct sp_port* port,
                                 unsigned int timeout_ms) {
   FakeSerialPort& self = fake(port);
   self.read_timeouts_ms.push_back(timeout_ms);
+  deliver_handshake_reply(self);
+  if (self.rx.size() < count && self.on_starved_read) {
+    self.queue(self.on_starved_read());
+  }
   size_t available = std::min(count, self.rx.size());
   if (available < count) {
     fake_time_ms += timeout_ms;
@@ -101,6 +129,7 @@ enum sp_return sp_blocking_read_next(struct sp_port* port,
                                      void* buf,
                                      size_t count,
                                      unsigned int timeout_ms) {
+  deliver_handshake_reply(fake(port));
   size_t available = std::min(fake(port).rx.size(), kUsbPacketSize);
   return sp_blocking_read(port, buf,
                           std::min(count, std::max<size_t>(available, 1)),
@@ -124,12 +153,10 @@ enum sp_return sp_set_dtr(struct sp_port*, enum sp_dtr) {
   return SP_OK;
 }
 
-enum sp_return sp_close(struct sp_port*) {
+enum sp_return sp_close(struct sp_port* port) {
+  fake(port).open_count--;
   return SP_OK;
 }
-
-static FakeSerialPort usb_port;
-static FakeSerialPort uart_port;
 
 enum sp_return sp_get_port_by_name(const char* name, struct sp_port** port) {
   if (std::strcmp(name, "usb-isp") == 0) {
@@ -144,23 +171,48 @@ enum sp_return sp_get_port_by_name(const char* name, struct sp_port** port) {
 
 void sp_free_port(struct sp_port*) {}
 
-enum sp_return sp_list_ports(struct sp_port***) {
-  return SP_ERR_SUPP;
+enum sp_return sp_list_ports(struct sp_port*** list) {
+  if (fake_list_result != SP_OK) {
+    return static_cast<enum sp_return>(fake_list_result);
+  }
+  size_t count = fake_listed_ports.size();
+  *list = new struct sp_port*[count + 1];
+  for (size_t i = 0; i < count; i++) {
+    (*list)[i] = reinterpret_cast<struct sp_port*>(&fake_listed_ports[i]);
+  }
+  (*list)[count] = nullptr;
+  fake_open_list_count++;
+  return SP_OK;
 }
 
-void sp_free_port_list(struct sp_port**) {}
-
-char* sp_get_port_description(const struct sp_port*) {
-  return nullptr;
+void sp_free_port_list(struct sp_port** list) {
+  delete[] list;
+  fake_open_list_count--;
 }
 
-char* sp_get_port_name(const struct sp_port*) {
-  return nullptr;
+char* sp_get_port_name(const struct sp_port* port) {
+  const FakeListedPort* listed = find_listed(port);
+  return listed ? const_cast<char*>(listed->name.c_str()) : nullptr;
+}
+
+char* sp_get_port_description(const struct sp_port* port) {
+  const FakeListedPort* listed = find_listed(port);
+  return listed && listed->has_description
+             ? const_cast<char*>(listed->description.c_str())
+             : nullptr;
 }
 
 enum sp_return sp_get_port_usb_vid_pid(const struct sp_port* port,
                                         int* vid,
                                         int* pid) {
+  if (const FakeListedPort* listed = find_listed(port)) {
+    if (!listed->has_usb_ids) {
+      return SP_ERR_SUPP;
+    }
+    *vid = listed->usb_vendor_id;
+    *pid = listed->usb_product_id;
+    return SP_OK;
+  }
   if (port != reinterpret_cast<const struct sp_port*>(&usb_port)) {
     return SP_ERR_SUPP;
   }
@@ -168,7 +220,8 @@ enum sp_return sp_get_port_usb_vid_pid(const struct sp_port* port,
   return SP_OK;
 }
 
-enum sp_return sp_open(struct sp_port*, enum sp_mode) {
+enum sp_return sp_open(struct sp_port* port, enum sp_mode) {
+  fake(port).open_count++;
   return SP_OK;
 }
 

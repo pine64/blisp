@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: MIT
 #include <gtest/gtest.h>
+#include <string>
+#include <utility>
 #include "fake_serial_port.h"
+
+extern "C" {
+#include "blisp_context.h"
+}
 
 class BlispProtocol : public ::testing::Test {
  protected:
@@ -308,4 +314,157 @@ TEST_F(BlispProtocol, EnforcesPinecilLoaderCapacity) {
   EXPECT_EQ(blisp_device_flash_read(&device, 0xffffe, data, 2, &received),
             BLISP_OK);
   EXPECT_EQ(received, 2u);
+}
+
+// One 'PD' (busy) reply per half second
+static void reply_pending_forever(FakeSerialPort& port) {
+  port.on_starved_read = [] {
+    fake_time_ms += 500;
+    return Bytes{'P', 'D'};
+  };
+}
+
+TEST_F(BlispProtocol, EndlessPendingRepliesDoNotExtendRangeErase) {
+  for (struct blisp_chip* chip : {&blisp_chip_bl70x, &blisp_chip_bl808}) {
+    SCOPED_TRACE(chip->type_str);
+    device = open_fake_device(port, *chip);
+    reply_pending_forever(port);
+    uint64_t start_ms = fake_time_ms;
+    EXPECT_EQ(blisp_device_flash_erase(&device, 0, 0xFFFF), BLISP_ERR_TIMEOUT);
+    // SDK bflb_sflash.c allows 1.5 times the configured erase time. In
+    // bflb_sf_cfg.c the longest is 6 s, for time_e_sector.
+    EXPECT_GT(fake_time_ms - start_ms, 9000u);
+    EXPECT_LT(fake_time_ms - start_ms, 60u * 1000);
+  }
+}
+
+TEST_F(BlispProtocol, EndlessPendingRepliesDoNotExtendChipErase) {
+  device = open_fake_device(port, blisp_chip_bl70x);
+  reply_pending_forever(port);
+  uint64_t start_ms = fake_time_ms;
+  EXPECT_EQ(blisp_device_chip_erase(&device), BLISP_ERR_TIMEOUT);
+  // The largest SDK bflb_sf_cfg.c time_ce is 65 s, polled for 1.5 times that.
+  EXPECT_GT(fake_time_ms - start_ms, 97500u);
+  EXPECT_LT(fake_time_ms - start_ms, 300u * 1000);
+}
+
+TEST_F(BlispProtocol, TimedOutEraseIsNotRepeated) {
+  reply_pending_forever(port);
+  Bytes data(16, 0);
+  EXPECT_EQ(blisp_easy_flash_program(&device, data.data(), 0, 16, nullptr),
+            BLISP_ERR_TIMEOUT);
+  EXPECT_EQ(port.commands.size(), 1u);
+}
+
+TEST_F(BlispProtocol, DiscardStopsWhenInputTricklesIn) {
+  port.on_starved_read = [] {
+    fake_time_ms += 40;
+    return Bytes{'x'};
+  };
+  uint64_t start_ms = fake_time_ms;
+  blisp_discard_input(&device);
+  // The byte limit alone would allow 65536 * 40 ms.
+  EXPECT_LT(fake_time_ms - start_ms, 10u * 1000);
+}
+
+using LogLines = std::vector<std::pair<blisp_log_level_t, std::string>>;
+
+static void record_log(void* user_data, blisp_log_level_t level,
+                       const char* message) {
+  static_cast<LogLines*>(user_data)->emplace_back(level, message);
+}
+
+TEST_F(BlispProtocol, HandshakeLogsWholeLines) {
+  LogLines lines;
+  struct blisp_callbacks callbacks = {};
+  callbacks.user_data = &lines;
+  callbacks.log = record_log;
+  port.on_handshake = [] { return Bytes{0x12, 0xAB}; };
+  const struct blisp_callbacks* previous = blisp_context_swap(&callbacks);
+  EXPECT_EQ(blisp_device_handshake(&device, true), BLISP_ERR_NO_RESPONSE);
+  blisp_context_swap(previous);
+
+  ASSERT_EQ(lines.size(), 11u);  // Two for each attempt and a summary
+  EXPECT_EQ(lines[0].second,
+            "Received incorrect handshake response from chip (attempt 1/5).");
+  EXPECT_EQ(lines[1].second,
+            "Could not find 0x4F 0x4B ('O', 'K') in: 0x12 0xAB ");
+  EXPECT_EQ(lines[1].first, BLISP_LOG_WARN);
+}
+
+TEST_F(BlispProtocol, HandshakeLineFitsTheLongestReply) {
+  port.on_handshake = [] { return Bytes(20, 0xFF); };
+  ::testing::internal::CaptureStderr();
+  EXPECT_EQ(blisp_device_handshake(&device, true), BLISP_ERR_NO_RESPONSE);
+  std::string error = ::testing::internal::GetCapturedStderr();
+  std::string line = "Could not find 0x4F 0x4B ('O', 'K') in: ";
+  for (int i = 0; i < 20; i++) {
+    line += "0xFF ";
+  }
+  EXPECT_NE(error.find(line + "\n"), std::string::npos) << error;
+}
+
+TEST_F(BlispProtocol, HashMismatchLogsWholeLines) {
+  port.on_command = [](const SentCommand& command) {
+    return command.id == BLISP_CMD_FLASH_XIP_READSHA
+               ? ok_response(Bytes(BLISP_SHA256_SIZE, 0xAB))
+               : ok_response();
+  };
+  LogLines lines;
+  struct blisp_callbacks callbacks = {};
+  callbacks.user_data = &lines;
+  callbacks.log = record_log;
+  const uint8_t data[] = {'a', 'b', 'c'};
+  const struct blisp_callbacks* previous = blisp_context_swap(&callbacks);
+  EXPECT_EQ(blisp_easy_flash_verify(&device, data, 0x1000, sizeof(data)),
+            BLISP_ERR_VERIFY_FAILED);
+  blisp_context_swap(previous);
+
+  ASSERT_EQ(lines.size(), 3u);
+  EXPECT_EQ(lines[0].second,
+            "SHA-256 mismatch for 3 bytes of flash at 0x00001000");
+  // SHA-256 of "abc", from the examples NIST publishes for FIPS 180-4
+  EXPECT_EQ(lines[1].second,
+            "  expected: ba7816bf8f01cfea414140de5dae2223"
+            "b00361a396177a9cb410ff61f20015ad");
+  std::string flash_line = "  flash:    ";
+  for (int i = 0; i < BLISP_SHA256_SIZE; i++) {
+    flash_line += "ab";
+  }
+  EXPECT_EQ(lines[2].second, flash_line);
+}
+
+TEST_F(BlispProtocol, CancellationInterruptsTheRecoveryWait) {
+  uint64_t cancel_at_ms = fake_time_ms + 1000;
+  struct blisp_callbacks callbacks = {};
+  callbacks.user_data = &cancel_at_ms;
+  callbacks.is_cancelled = [](void* user_data) {
+    return fake_time_ms >= *static_cast<uint64_t*>(user_data);
+  };
+  const struct blisp_callbacks* previous = blisp_context_swap(&callbacks);
+  EXPECT_EQ(blisp_recover(&device), BLISP_ERR_CANCELLED);
+  blisp_context_swap(previous);
+  EXPECT_LE(fake_time_ms, cancel_at_ms + 200);
+  EXPECT_TRUE(port.other_writes.empty());
+}
+
+TEST_F(BlispProtocol, LoadsRamAppFromTheRestOfAFile) {
+  device = open_fake_device(port, blisp_chip_bl60x);
+  // SDK bflb_bootrom_cmd_load_segheader returns the 16 byte header.
+  port.on_command = [](const SentCommand& command) {
+    return command.id == 0x17 ? ok_response(command.payload) : ok_response();
+  };
+  FILE* file = tmpfile();
+  ASSERT_NE(file, nullptr);
+  ASSERT_EQ(fwrite("skipABCDE", 1, 9, file), 9u);
+  ASSERT_EQ(fseek(file, 4, SEEK_SET), 0);
+  struct blisp_easy_transport transport =
+      blisp_easy_transport_new_from_file(file);
+  EXPECT_EQ(blisp_easy_load_ram_app(&device, &transport, nullptr), BLISP_OK);
+  fclose(file);
+
+  ASSERT_EQ(port.commands.size(), 3u);
+  EXPECT_EQ(read_u32(port.commands[1].payload, 4), 5u);
+  EXPECT_EQ(port.commands[2].id, 0x18);
+  EXPECT_EQ(port.commands[2].payload, (Bytes{'A', 'B', 'C', 'D', 'E'}));
 }
