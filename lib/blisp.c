@@ -17,6 +17,8 @@
 #define BL808_COMMAND_IDLE_MARGIN_MS 300
 #define BL808_PROBE_TIMEOUT_MS 300
 #define BL808_RECOVER_MAX_ATTEMPTS 3
+// Probes that keep the connection, before the slower sync.
+#define BL808_RECOVER_MAX_PROBES 3
 // Flash Cube chips/bl808/eflash_loader/eflash_loader_cfg.conf: erase_time_out.
 #define BL808_ERASE_MAX_TIMEOUT_MS (100 * 1000)
 #define MIN_SECTOR_TIMEOUT_MS 1000
@@ -455,7 +457,18 @@ blisp_return_t blisp_recover(struct blisp_device* device) {
     return BLISP_OK;
   }
 
+  // Over USB, the rest of a cut-off reply can arrive only after the next
+  // command. Sync is a last resort: a running boot2 would take the sync bytes
+  // for a command and wait for its payload.
   blisp_return_t ret = probe_bl808(device);
+  for (int probe = 1; ret != BLISP_OK && probe < BL808_RECOVER_MAX_PROBES;
+       ++probe) {
+    if (blisp_is_cancelled()) {
+      return BLISP_ERR_CANCELLED;
+    }
+    blisp_discard_input(device);
+    ret = probe_bl808(device);
+  }
   for (int attempt = 0; ret != BLISP_OK && attempt < BL808_RECOVER_MAX_ATTEMPTS;
        ++attempt) {
     ret = resync_bl808(device);

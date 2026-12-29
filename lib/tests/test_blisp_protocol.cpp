@@ -166,6 +166,27 @@ TEST_F(BlispProtocol, RecoverLeavesXipModeWithoutHandshake) {
   EXPECT_TRUE(port.rx.empty());
 }
 
+// Seen on a BL606P over USB: the end of a flash read reply arrived in front of
+// the reply to the next command.
+TEST_F(BlispProtocol, RecoverDiscardsALateReplyWithoutHandshake) {
+  port.on_command = [this](const SentCommand& command) {
+    if (command.id != BLISP_CMD_GET_BOOTINFO) {
+      return ok_response();
+    }
+    Bytes reply = ok_response(Bytes(24, 0));
+    if (port.commands.size() == 1) {
+      const std::string late = "function";
+      reply.insert(reply.begin(), late.begin(), late.end());
+    }
+    return reply;
+  };
+  uint64_t start_ms = fake_time_ms;
+  EXPECT_EQ(blisp_recover(&device), BLISP_OK);
+  EXPECT_TRUE(port.other_writes.empty());
+  EXPECT_TRUE(port.rx.empty());
+  EXPECT_LT(fake_time_ms - start_ms, 1000u);
+}
+
 TEST_F(BlispProtocol, RecoverRepeatsHandshakeOnceBootromExpectsIt) {
   bool connected = false;
   uint64_t start_ms = fake_time_ms;
