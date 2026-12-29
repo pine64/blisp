@@ -92,6 +92,10 @@ uint64_t blisp_transfer_deadline_ms(const struct blisp_device* device,
                                     uint32_t size_bytes);
 bool blisp_is_past_deadline(uint64_t deadline_ms);
 
+// Whether BL808 or BL606P boot info came from boot2 in flash, not the ROM.
+bool blisp_is_boot2_info(const struct blisp_chip* chip,
+                         const struct blisp_boot_info* boot_info);
+
 // BLISP_ERR_CANCELLED once the active callbacks ask to stop, else BLISP_OK.
 blisp_return_t blisp_check_cancelled(void);
 

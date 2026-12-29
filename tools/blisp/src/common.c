@@ -38,7 +38,8 @@ static void print_progress(void* user_data,
 
 static const struct blisp_chip* find_chip(const char* name) {
   static const struct blisp_chip* const chips[] = {
-      &blisp_chip_bl60x, &blisp_chip_bl70x, &blisp_chip_bl808};
+      &blisp_chip_bl60x, &blisp_chip_bl70x, &blisp_chip_bl606p,
+      &blisp_chip_bl808};
   for (size_t i = 0; i < sizeof(chips) / sizeof(chips[0]); i++) {
     if (strcmp(name, chips[i]->type_str) == 0) {
       return chips[i];
@@ -74,12 +75,12 @@ blisp_return_t blisp_common_prepare_session(struct blisp_session* session,
                                             struct arg_file* flash_config,
                                             struct arg_lit* allow_default) {
   const bool has_config = flash_config->count == 1;
-  const bool is_bl808 = chip->type == BLISP_CHIP_BL808;
+  const bool is_bl808 = blisp_chip_is_bl808_family(chip);
   struct blisp_flash_options options = {.allow_default =
                                             allow_default->count != 0};
   if (options.allow_default && (has_config || !is_bl808)) {
-    fprintf(stderr, "--allow-default-flash-config requires bl808 and cannot "
-                    "be combined with --flash-config.\n");
+    fprintf(stderr, "--allow-default-flash-config requires bl808 or bl606p "
+                    "and cannot be combined with --flash-config.\n");
     return BLISP_ERR_FLASH_CONFIG;
   }
 

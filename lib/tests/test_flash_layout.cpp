@@ -7,6 +7,7 @@
 #include <vector>
 #include "bl808_boot_header.h"
 extern "C" {
+#include "blisp_util.h"
 #include "flash_layout.h"
 }
 
@@ -319,7 +320,7 @@ TEST_F(FlashLayout, Bl808RejectsCodeElsewhere) {
 
 TEST_F(FlashLayout, Bl808HeaderMatchesSdk) {
   struct bl808_bootheader_t header;
-  build_bl808_boot_header(&header, kBl808HeaderCodeLength);
+  build_bl808_boot_header(&header, BLISP_CHIP_BL808, kBl808HeaderCodeLength);
   ASSERT_EQ(sizeof(header), kBl808HeaderSize);
   const auto* bytes = reinterpret_cast<const uint8_t*>(&header);
   for (size_t i = 0; i < kBl808HeaderSize; i++) {
@@ -327,10 +328,26 @@ TEST_F(FlashLayout, Bl808HeaderMatchesSdk) {
   }
 }
 
+// Flash Cube's bl606p boot header config leaves patch_jump_addr1 and _value1 at
+// zero. They follow patch_jump_addr0, which is the same for both chips.
+TEST_F(FlashLayout, Bl606pHeaderHasNoSecondPatch) {
+  struct bl808_bootheader_t header;
+  build_bl808_boot_header(&header, BLISP_CHIP_BL606P, kBl808HeaderCodeLength);
+  EXPECT_EQ(header.rsvd1[0], 0x20000320u);
+  EXPECT_EQ(header.crc32, crc32_calculate(&header, sizeof(header) - 4));
+
+  struct bl808_bootheader_t expected;
+  std::memcpy(&expected, kBl808Header, sizeof(expected));
+  expected.rsvd1[2] = 0;
+  expected.rsvd1[3] = 0;
+  fill_crcs(&expected);
+  EXPECT_EQ(std::memcmp(&header, &expected, sizeof(header)), 0);
+}
+
 TEST_F(FlashLayout, BuildingBl808HeaderKeepsTemplate) {
   struct bl808_bootheader_t before;
   std::memcpy(&before, &bl808_header, sizeof(before));
   struct bl808_bootheader_t header;
-  build_bl808_boot_header(&header, kBl808HeaderCodeLength);
+  build_bl808_boot_header(&header, BLISP_CHIP_BL808, kBl808HeaderCodeLength);
   EXPECT_EQ(std::memcmp(&before, &bl808_header, sizeof(before)), 0);
 }

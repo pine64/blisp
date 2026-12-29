@@ -15,6 +15,7 @@ Bouffalo Labs ISP (in-system-programming) tool & library: an open source tool to
 - [x] `bl60x` - BL602 / BL604 / TG7100C / LF686 / LF688
 - [x] `bl70x` - BL702 / BL704 / BL706
 - [x] `bl808` - BL808 (experimental)
+- [x] `bl606p` - BL606P (experimental)
 <br>
 
 ## Supported Devices
@@ -92,7 +93,7 @@ To read flash contents back to a file:
 blisp read --chip bl808 -p /dev/ttyUSB0 --start 0x0 --length 0x100000 flash.bin
 ```
 
-On the BL808 the flash is detected by its JEDEC ID. If the built-in settings do
+On the BL808 and BL606P the flash is detected by its JEDEC ID. If the built-in settings do
 not suit it, pass a Bouffalo flash config file (as found in `utils/flash` of
 Flash Cube) to `write`, `iot` or `read` with `--flash-config <file>`.
 

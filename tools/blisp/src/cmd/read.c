@@ -318,7 +318,7 @@ static blisp_return_t cmd_read_args_init(void) {
                    DEFAULT_BAUDRATE) "; 0 selects default on native USB ISP)");
   cmd_read_argtable[index++] = allow_default =
       arg_lit0(NULL, "allow-default-flash-config",
-               "Allow fallback settings for unknown BL808 flash IDs");
+               "Allow fallback settings for unknown BL808 or BL606P flash IDs");
   cmd_read_argtable[index++] = flash_config =
       arg_file0(NULL, "flash-config", "<conf>",
                 "Bouffalo flash config file, overrides the detected flash");

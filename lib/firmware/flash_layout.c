@@ -11,6 +11,12 @@
 // LP image offset from SDK examples/bl808_triplecore/flash_prog_cfg.ini.
 #define BL808_LP_IMAGE_OFFSET 0x20000
 
+// patch_jump_addr1 and patch_jump_value1 in Flash Cube's
+// chips/<chip>/efuse_bootheader/efuse_bootheader_cfg.conf. Only the BL808 sets
+// them.
+#define BL808_PATCH_ADDRESS_1 2
+#define BL808_PATCH_VALUE_1 3
+
 // Unprocessed fields in bsp/board/bl808dk/fw_header.c.
 #define BL808_SDK_SENTINEL 0xDEADBEEF
 #define BL808_SDK_IMAGE_LENGTH 0x10000
@@ -61,7 +67,7 @@ static flash_layout_result_t plan_existing_header(
     const struct blisp_chip* chip,
     const parsed_firmware_file_t* image,
     flash_layout_t* layout) {
-  bool bl808 = chip->type == BLISP_CHIP_BL808;
+  bool bl808 = blisp_chip_is_bl808_family(chip);
   size_t header_size = bl808 ? sizeof(struct bl808_bootheader_t)
                              : sizeof(struct bfl_boot_header);
   if (image->payload_length < header_size) {
@@ -161,7 +167,7 @@ flash_layout_result_t plan_flash_layout(const struct blisp_chip* chip,
        memcmp(image->payload + clock_offset, "PCFG", 4) == 0)) {
     return FLASH_LAYOUT_HEADER_INVALID;
   }
-  if (chip->type == BLISP_CHIP_BL808) {
+  if (blisp_chip_is_bl808_family(chip)) {
     return plan_bl808_without_header(chip, image, layout);
   }
   uint64_t address = image->payload_address;
@@ -198,9 +204,14 @@ const char* describe_flash_layout_result(flash_layout_result_t result) {
 }
 
 void build_bl808_boot_header(struct bl808_bootheader_t* header,
+                             enum blisp_chip_type chip,
                              uint32_t code_length) {
   *header = bl808_header;
   header->basic_cfg.img_len_cnt = code_length;
+  if (chip == BLISP_CHIP_BL606P) {
+    header->rsvd1[BL808_PATCH_ADDRESS_1] = 0;
+    header->rsvd1[BL808_PATCH_VALUE_1] = 0;
+  }
   fill_crcs(header);
 }
 

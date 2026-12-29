@@ -130,7 +130,7 @@ static blisp_return_t cmd_iot_args_init(void) {
       arg_int0("l", "single-down-loc", NULL, "Single download offset");
   cmd_iot_argtable[index++] = allow_default =
       arg_lit0(NULL, "allow-default-flash-config",
-               "Allow fallback settings for unknown BL808 flash IDs");
+               "Allow fallback settings for unknown BL808 or BL606P flash IDs");
   cmd_iot_argtable[index++] = flash_config =
       arg_file0(NULL, "flash-config", "<conf>",
                 "Bouffalo flash config file, overrides the detected flash");
