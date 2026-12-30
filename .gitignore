@@ -79,3 +79,6 @@ build/
 
 .DS_Store
 .cache/
+
+/rust/blisp-sys/target/
+/rust/blisp-sys/Cargo.lock
