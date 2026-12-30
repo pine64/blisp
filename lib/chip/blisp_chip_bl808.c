@@ -21,6 +21,20 @@ struct blisp_chip blisp_chip_bl808 = {
     .xip_sha256_available = true,
 };
 
+// Bouffalo's tools treat the BL606P as a BL808: bflb-mcu-tool config.py maps
+// one to the other, and Flash Cube has the same loader settings for both.
+struct blisp_chip blisp_chip_bl606p = {
+    .type = BLISP_CHIP_BL606P,
+    .type_str = "bl606p",
+    .usb_isp_available = true,
+    .default_xtal = "-",
+    .handshake_byte_multiplier = 0.006f,
+    .load_eflash_loader = NULL,
+    // m0_boot_entry in Flash Cube chips/bl606p/efuse_bootheader
+    .flash_map_address = 0x58000000,
+    .xip_sha256_available = true,
+};
+
 struct bl808_bootheader_t bl808_header = {
     .magiccode = 0x504e4642,
     .rivison = 0x00000001,

@@ -103,7 +103,7 @@ class Session : public ::testing::Test {
   void connect(enum blisp_chip_type type) {
     const char* name = type == BLISP_CHIP_BL60X ? "uart" : "usb-isp";
     chip = std::make_unique<FakeChip>(fake_named_port(name), type);
-    if (type == BLISP_CHIP_BL808) {
+    if (type == BLISP_CHIP_BL808 || type == BLISP_CHIP_BL606P) {
       // Winbond W25Q80, in the BL808 SDK flash table (bflb_sf_cfg.c)
       chip->jedec_reply = {0xef, 0x40, 0x14, 0x80};
     }
@@ -113,7 +113,8 @@ class Session : public ::testing::Test {
   void connect_and_prepare(enum blisp_chip_type type) {
     connect(type);
     struct blisp_flash_options options = {};
-    options.allow_default = type == BLISP_CHIP_BL808;
+    options.allow_default =
+        type == BLISP_CHIP_BL808 || type == BLISP_CHIP_BL606P;
     ASSERT_EQ(blisp_session_prepare(session, &options), BLISP_OK);
     chip->port.commands.clear();
     logs.clear();
@@ -312,6 +313,47 @@ TEST_F(Session, PreparesBl808WithDetectedFlash) {
   EXPECT_TRUE(has_log(BLISP_LOG_INFO,
                       "Flash pin setting: 0x02, JEDEC ID: ef6018, capacity: "
                       "16384 KiB"));
+}
+
+TEST_F(Session, Bl606pWorksLikeTheBl808) {
+  connect_and_prepare(BLISP_CHIP_BL606P);
+  const Bytes data = test_data(kBlockSize + 100);
+  ASSERT_EQ(write(0x1000, data), BLISP_OK);
+  EXPECT_TRUE(verified);
+  ASSERT_EQ(read(0x1000, static_cast<uint32_t>(data.size())), BLISP_OK);
+  EXPECT_TRUE(verified);
+  EXPECT_EQ(received, data);
+  EXPECT_EQ(blisp_session_erase_chip(session), BLISP_OK);
+  chip->hbn_rsv2 = kUartBootRequest;
+  EXPECT_EQ(blisp_session_reset(session), BLISP_OK);
+  EXPECT_EQ(chip->hbn_rsv2, 0x48000000u);
+}
+
+// boot2 answers no memory access or chip erase, and its boot info has a fixed
+// chip ID.
+TEST_F(Session, LimitsItselfToWhatBoot2Supports) {
+  connect(BLISP_CHIP_BL606P);
+  chip->jedec_reply = {0xef, 0x60, 0x18, 0x80};
+  chip->on_command = [](const SentCommand& command, Bytes& reply) {
+    if (command.id == kGetBootInfo && !reply.empty()) {
+      // bflb_bootrom_cmd_get_bootinfo in SDK boot2_isp
+      reply = ok_response({0x01, 0x00, 0x08, 0x08, 0x00, 0x00, 0x00, 0x00,
+                           0x03, 0x10, 0xc1, 0x02, 0x0d, 0xd2, 0x1d, 0xcf,
+                           0x0e, 0xb4, 0x18, 0x00, 0x2f, 0xf4, 0xfb, 0x08});
+    } else if (command.id == kMemoryRead || command.id == kMemoryWrite ||
+               command.id == kChipErase) {
+      reply.clear();
+    }
+  };
+  ASSERT_EQ(blisp_session_prepare(session, nullptr), BLISP_OK);
+  EXPECT_EQ(info().chip_id_size_bytes, 0);
+  EXPECT_FALSE(info().boot_rom_version_known);
+  EXPECT_EQ(blisp_session_erase_chip(session), BLISP_ERR_NOT_IMPLEMENTED);
+  EXPECT_EQ(chip->count(kChipErase), 0u);
+  EXPECT_EQ(blisp_session_erase_range(session, 0x10000, 0x1000), BLISP_OK);
+  EXPECT_EQ(blisp_session_reset(session), BLISP_OK);
+  EXPECT_EQ(chip->count(kMemoryRead), 0u);
+  EXPECT_EQ(chip->count(kReset), 1u);
 }
 
 TEST_F(Session, SkipsHandshakeForSyncedBl808) {

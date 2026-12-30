@@ -34,7 +34,13 @@ struct blisp_chip {  // TODO: Move elsewhere?
 extern struct blisp_chip blisp_chip_bl60x;
 extern struct blisp_chip blisp_chip_bl70x;
 extern struct blisp_chip blisp_chip_bl808;
+extern struct blisp_chip blisp_chip_bl606p;
 extern struct blisp_chip blisp_chip_bl61x;
+
+// The BL606P has the BL808's boot ROM protocol, flash settings and boot header.
+static inline bool blisp_chip_is_bl808_family(const struct blisp_chip* chip) {
+  return chip->type == BLISP_CHIP_BL808 || chip->type == BLISP_CHIP_BL606P;
+}
 
 extern struct bl808_bootheader_t bl808_header;
 void fill_crcs(struct bl808_bootheader_t *bh);

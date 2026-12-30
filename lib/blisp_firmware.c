@@ -32,6 +32,7 @@ static const struct blisp_chip* find_supported_chip(enum blisp_chip_type type) {
     case BLISP_CHIP_BL808:
       return &blisp_chip_bl808;
     case BLISP_CHIP_BL606P:
+      return &blisp_chip_bl606p;
     case BLISP_CHIP_BL61X:
       break;
   }
@@ -107,7 +108,8 @@ blisp_return_t blisp_firmware_create(const struct blisp_chip* chip,
       fill_up_boot_header(&created->header.bl60x_bl70x);
       break;
     case BOOT_HEADER_BL808:
-      build_bl808_boot_header(&created->header.bl808, layout.payload.length);
+      build_bl808_boot_header(&created->header.bl808, chip->type,
+                              layout.payload.length);
       break;
   }
   created->has_dfu_suffix = image->has_dfu_suffix;
@@ -126,7 +128,8 @@ static blisp_return_t load_firmware(blisp_firmware_format_t format,
   const struct blisp_chip* chip = find_supported_chip(chip_type);
   if (chip == NULL) {
     blisp_log(BLISP_LOG_ERROR,
-              "Firmware images are only supported for BL60x, BL70x and BL808.");
+              "Firmware images are only supported for BL60x, BL70x, BL606P and "
+              "BL808.");
     return BLISP_ERR_INVALID_CHIP_TYPE;
   }
   if (data == NULL || size_bytes == 0) {

@@ -32,6 +32,8 @@ struct blisp_device {
   uint32_t chip_erase_ms;
   // Exclusive address limit: 2^32 before a JEDEC capacity is available.
   uint64_t flash_limit_bytes;
+  // Whether a BL808 or BL606P runs boot2 from flash. Set by the session API.
+  bool is_boot2;
 };
 
 struct blisp_boot_info {

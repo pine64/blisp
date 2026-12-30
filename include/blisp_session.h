@@ -32,7 +32,8 @@ struct blisp_session_options {
   struct blisp_callbacks callbacks;  // Copied by blisp_session_open
 };
 
-// BL808 only. A config file and `allow_default` are mutually exclusive.
+// BL808 and BL606P only. A config file and `allow_default` are mutually
+// exclusive.
 struct blisp_flash_options {
   const char* config_name;     // Identifies the config in messages, or NULL
   const uint8_t* config_data;  // Flash Cube config file contents, or NULL

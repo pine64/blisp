@@ -19,6 +19,8 @@
 #define BL808_RECOVER_MAX_ATTEMPTS 3
 // Probes that keep the connection, before the slower sync.
 #define BL808_RECOVER_MAX_PROBES 3
+// A BL606P's boot2 sent nothing for up to 1.4 s over USB, then all its replies.
+#define BOOT2_RECOVER_MAX_PROBES 12
 // Flash Cube chips/bl808/eflash_loader/eflash_loader_cfg.conf: erase_time_out.
 #define BL808_ERASE_MAX_TIMEOUT_MS (100 * 1000)
 #define MIN_SECTOR_TIMEOUT_MS 1000
@@ -60,6 +62,10 @@
 #define BOOT_INFO_SW_USAGE_0_OFFSET 8
 #define BOOT_INFO_CHIP_ID_OFFSET 12
 #define BOOT_INFO_CHIP_ID_SIZE 6
+// boot2 sends this fixed chip ID: otp_cfg in SDK examples/boot2_isp
+// bflb_eflash_loader_cmds.c. A BL606P running boot2 over USB sent the same.
+static const uint8_t boot2_chip_id[BOOT_INFO_CHIP_ID_SIZE] = {
+    0x0D, 0xD2, 0x1D, 0xCF, 0x0E, 0xB4};
 #define BOOT_INFO_BL70X_CHIP_ID_OFFSET 16
 #define BOOT_INFO_BL70X_CHIP_ID_SIZE 8
 
@@ -75,6 +81,7 @@ blisp_return_t blisp_device_init(struct blisp_device* device,
                                  struct blisp_chip* chip) {
   device->chip = chip;
   device->is_usb = false;
+  device->is_boot2 = false;
   device->flash_limit_bytes = UINT64_C(1) << 32;
   device->sector_erase_ms = 0;
   device->chip_erase_ms = 0;
@@ -373,7 +380,7 @@ blisp_return_t blisp_device_handshake(struct blisp_device* device,
       sp_flush(serial_port, SP_BUF_INPUT);  // Flush garbage out of RX
     }
 
-    if (device->chip->type == BLISP_CHIP_BL808) {
+    if (blisp_chip_is_bl808_family(device->chip)) {
       sleep_ms(300);
       static const uint8_t second_handshake[] = {0x50, 0x00, 0x08, 0x00,
                                                  0x38, 0xF0, 0x00, 0x20,
@@ -410,12 +417,23 @@ blisp_return_t blisp_device_handshake(struct blisp_device* device,
   return BLISP_ERR_NO_RESPONSE;
 }
 
+bool blisp_is_boot2_info(const struct blisp_chip* chip,
+                         const struct blisp_boot_info* boot_info) {
+  return blisp_chip_is_bl808_family(chip) &&
+         memcmp(boot_info->chip_id, boot2_chip_id, sizeof(boot2_chip_id)) == 0;
+}
+
 static blisp_return_t probe_bl808(struct blisp_device* device) {
   struct blisp_boot_info info;
   uint32_t previous_timeout = device->serial_timeout;
   device->serial_timeout = BL808_PROBE_TIMEOUT_MS;
   blisp_return_t ret = blisp_device_get_boot_info(device, &info);
   device->serial_timeout = previous_timeout;
+  // A late flash read reply can look like boot info.
+  if (ret == BLISP_OK && device->is_boot2 &&
+      !blisp_is_boot2_info(device->chip, &info)) {
+    return BLISP_ERR_INVALID_RESPONSE;
+  }
   return ret;
 }
 
@@ -453,23 +471,26 @@ blisp_return_t blisp_recover(struct blisp_device* device) {
     return BLISP_ERR_CANCELLED;
   }
   blisp_discard_input(device);
-  if (device->chip->type != BLISP_CHIP_BL808) {
+  if (!blisp_chip_is_bl808_family(device->chip)) {
     return BLISP_OK;
   }
 
   // Over USB, the rest of a cut-off reply can arrive only after the next
-  // command. Sync is a last resort: a running boot2 would take the sync bytes
-  // for a command and wait for its payload.
+  // command, so discard it and ask again.
+  const int max_probes =
+      device->is_boot2 ? BOOT2_RECOVER_MAX_PROBES : BL808_RECOVER_MAX_PROBES;
   blisp_return_t ret = probe_bl808(device);
-  for (int probe = 1; ret != BLISP_OK && probe < BL808_RECOVER_MAX_PROBES;
-       ++probe) {
+  for (int probe = 1; ret != BLISP_OK && probe < max_probes; ++probe) {
     if (blisp_is_cancelled()) {
       return BLISP_ERR_CANCELLED;
     }
     blisp_discard_input(device);
     ret = probe_bl808(device);
   }
-  for (int attempt = 0; ret != BLISP_OK && attempt < BL808_RECOVER_MAX_ATTEMPTS;
+  // A running boot2 would take the sync bytes for a command, and wait for a
+  // payload that never comes.
+  for (int attempt = 0; ret != BLISP_OK && !device->is_boot2 &&
+                        attempt < BL808_RECOVER_MAX_ATTEMPTS;
        ++attempt) {
     ret = resync_bl808(device);
     if (ret == BLISP_ERR_CANCELLED) {
@@ -479,6 +500,12 @@ blisp_return_t blisp_recover(struct blisp_device* device) {
   if (ret != BLISP_OK) {
     blisp_dlog("BL808 recovery failed: boot info unavailable (%d)", ret);
     return ret;
+  }
+  if (device->is_boot2) {
+    // The other probes' replies can arrive together after a stall. boot2 has
+    // no XIP mode to leave: it only acknowledges those commands.
+    blisp_discard_input(device);
+    return BLISP_OK;
   }
   // A missing XIP acknowledgement leaves the controller state unknown.
   ret = blisp_send_command(device, BLISP_CMD_XIP_READ_FINISH, NULL, 0, true);
@@ -510,7 +537,7 @@ blisp_return_t blisp_device_get_boot_info(struct blisp_device* device,
       is_bl70x ? BOOT_INFO_BL70X_CHIP_ID_SIZE : BOOT_INFO_CHIP_ID_SIZE;
   size_t full_size = chip_id_offset + chip_id_size;
   // Only BL808 setup requires the pin configuration from boot info.
-  size_t required_size = device->chip->type == BLISP_CHIP_BL808
+  size_t required_size = blisp_chip_is_bl808_family(device->chip)
                              ? full_size
                              : sizeof(boot_info->boot_rom_version);
   if ((size_t)ret < required_size) {
@@ -645,7 +672,7 @@ static blisp_return_t wait_for_erase(struct blisp_device* device,
                                      uint64_t deadline_ms) {
   // The BL808 ROM can stay silent until the erase ends, so it gets a longer
   // reply timeout.
-  uint32_t timeout_ms = device->chip->type == BLISP_CHIP_BL808
+  uint32_t timeout_ms = blisp_chip_is_bl808_family(device->chip)
                             ? bl808_timeout_ms
                             : device->serial_timeout;
   while (true) {
@@ -725,6 +752,11 @@ blisp_return_t blisp_device_flash_erase(struct blisp_device* device,
 }
 
 blisp_return_t blisp_device_chip_erase(struct blisp_device* device) {
+  // boot2 ignores the command, so waiting for a reply would take minutes.
+  if (device->is_boot2) {
+    blisp_dlog("The boot2 loader cannot erase the entire chip");
+    return BLISP_ERR_NOT_IMPLEMENTED;
+  }
   blisp_report_progress(BLISP_STAGE_ERASE, 0, 0);
   uint32_t timeout_ms = RESPONSE_TIMEOUT_MS + 2u * device->chip_erase_ms;
   if (timeout_ms < MIN_CHIP_TIMEOUT_MS) {
@@ -826,7 +858,8 @@ static blisp_return_t clear_bl808_uart_boot(struct blisp_device* device) {
 }
 
 blisp_return_t blisp_device_reset(struct blisp_device* device) {
-  if (device->chip->type == BLISP_CHIP_BL808) {
+  // boot2 only runs when the ROM boots from flash, and cannot access memory.
+  if (blisp_chip_is_bl808_family(device->chip) && !device->is_boot2) {
     blisp_return_t boot_ret = clear_bl808_uart_boot(device);
     if (boot_ret != BLISP_OK) {
       return boot_ret;

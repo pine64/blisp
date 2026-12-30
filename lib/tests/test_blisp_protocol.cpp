@@ -187,6 +187,36 @@ TEST_F(BlispProtocol, RecoverDiscardsALateReplyWithoutHandshake) {
   EXPECT_LT(fake_time_ms - start_ms, 1000u);
 }
 
+// SDK boot2_isp bflb_bootrom_cmd_get_bootinfo
+static const Bytes kBoot2Info = {
+    0x01, 0x00, 0x08, 0x08, 0x00, 0x00, 0x00, 0x00, 0x03, 0x10, 0xc1, 0x02,
+    0x0d, 0xd2, 0x1d, 0xcf, 0x0e, 0xb4, 0x18, 0x00, 0x2f, 0xf4, 0xfb, 0x08};
+
+// Seen on a BL606P: no replies for over a second, then all of them at once.
+TEST_F(BlispProtocol, RecoverWaitsOutABoot2StallWithoutHandshake) {
+  constexpr size_t kStalledCommands = 5;
+  device.is_boot2 = true;
+  Bytes held = ok_response(Bytes(256, 0xA5));  // A flash read reply
+  port.on_command = [this, &held](const SentCommand& command) {
+    Bytes reply = command.id == BLISP_CMD_GET_BOOTINFO ? ok_response(kBoot2Info)
+                                                       : ok_response();
+    if (port.commands.size() > kStalledCommands) {
+      return reply;
+    }
+    held.insert(held.end(), reply.begin(), reply.end());
+    return port.commands.size() == kStalledCommands ? held : Bytes{};
+  };
+  EXPECT_EQ(blisp_recover(&device), BLISP_OK);
+  EXPECT_TRUE(port.other_writes.empty());
+  EXPECT_TRUE(port.rx.empty());
+}
+
+TEST_F(BlispProtocol, RecoverNeverSyncsWithBoot2) {
+  device.is_boot2 = true;
+  EXPECT_EQ(blisp_recover(&device), BLISP_ERR_NO_RESPONSE);
+  EXPECT_TRUE(port.other_writes.empty());
+}
+
 TEST_F(BlispProtocol, RecoverRepeatsHandshakeOnceBootromExpectsIt) {
   bool connected = false;
   uint64_t start_ms = fake_time_ms;

@@ -139,6 +139,15 @@ TEST_F(FirmwareLoad, BinGetsSdkHeaderOnBl808) {
   expect_payload(0x1000, code);
 }
 
+TEST_F(FirmwareLoad, BinIsPlacedLikeBl808OnBl606p) {
+  const Bytes code(kBl808HeaderCodeLength, 0x5A);
+  ASSERT_EQ(load(BLISP_FIRMWARE_BIN, code, BLISP_CHIP_BL606P), BLISP_OK);
+  EXPECT_EQ(blisp_firmware_get_chip(firmware), BLISP_CHIP_BL606P);
+  EXPECT_EQ(blisp_firmware_get_layout(firmware).header.length_bytes,
+            kBl808HeaderSize);
+  expect_payload(0x1000, code);
+}
+
 TEST_F(FirmwareLoad, HexWithOwnHeaderIsWrittenAtZeroOnBl808) {
   // Load addresses from SDK bsp/board/bl808dk/bl808_flash_m0.ld
   const Bytes header(kBl808Header, kBl808Header + kBl808HeaderSize);
@@ -309,10 +318,9 @@ TEST_F(FirmwareLoad, RejectsEmptyInput) {
 }
 
 TEST_F(FirmwareLoad, RejectsUnsupportedChips) {
-  for (auto chip : {BLISP_CHIP_BL606P, BLISP_CHIP_BL61X}) {
-    EXPECT_EQ(load(BLISP_FIRMWARE_BIN, {1}, chip), BLISP_ERR_INVALID_CHIP_TYPE);
-    expect_one_error("BL60x, BL70x and BL808");
-  }
+  EXPECT_EQ(load(BLISP_FIRMWARE_BIN, {1}, BLISP_CHIP_BL61X),
+            BLISP_ERR_INVALID_CHIP_TYPE);
+  expect_one_error("BL60x, BL70x, BL606P and BL808");
 }
 
 TEST_F(FirmwareLoad, RejectsMissingResultPointer) {

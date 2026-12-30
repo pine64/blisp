@@ -33,6 +33,8 @@ static struct blisp_chip* find_chip(enum blisp_chip_type type) {
       return &blisp_chip_bl70x;
     case BLISP_CHIP_BL808:
       return &blisp_chip_bl808;
+    case BLISP_CHIP_BL606P:
+      return &blisp_chip_bl606p;
     default:
       return NULL;
   }
@@ -113,19 +115,19 @@ static blisp_return_t read_flash_options(
     return BLISP_ERR_INVALID_COMMAND;
   }
   if (options->allow_default &&
-      (*has_config || chip->type != BLISP_CHIP_BL808)) {
+      (*has_config || !blisp_chip_is_bl808_family(chip))) {
     blisp_log(BLISP_LOG_ERROR,
-              "Allowing the default flash config requires bl808 and cannot be "
-              "combined with a flash config file.");
+              "Allowing the default flash config requires bl808 or bl606p and "
+              "cannot be combined with a flash config file.");
     return BLISP_ERR_FLASH_CONFIG;
   }
   if (!*has_config) {
     return BLISP_OK;
   }
-  if (chip->type != BLISP_CHIP_BL808) {
+  if (!blisp_chip_is_bl808_family(chip)) {
     blisp_log(BLISP_LOG_ERROR,
               "Flash config file %s can't be used: flash config files are only "
-              "supported for the bl808, not for the %s.",
+              "supported for the bl808 and bl606p, not for the %s.",
               name, chip->type_str);
     return BLISP_ERR_INVALID_CHIP_TYPE;
   }
@@ -186,6 +188,16 @@ static void store_boot_info(struct blisp_session* session,
   memcpy(info->boot_rom_version, version, sizeof(info->boot_rom_version));
   info->boot_rom_version_known = !is_filled_with(
       version, sizeof(info->boot_rom_version), LOADER_VERSION_BYTE);
+
+  if (session->device.is_boot2) {
+    // boot2 also sends a fixed ROM version.
+    info->boot_rom_version_known = false;
+    blisp_log(BLISP_LOG_WARN,
+              "Connected to boot2 in the flash, not to the boot ROM. It cannot "
+              "erase the entire chip or report the chip ID, and normally "
+              "refuses to change the flash below 0xE000.");
+    return;
+  }
 
   uint8_t id_size = session->device.chip->type == BLISP_CHIP_BL70X
                         ? BL70X_CHIP_ID_BYTES
@@ -362,9 +374,10 @@ static blisp_return_t prepare_session(
   if (ret != BLISP_OK) {
     return ret;
   }
+  device->is_boot2 = blisp_is_boot2_info(device->chip, &boot_info);
   store_boot_info(session, &boot_info);
 
-  ret = device->chip->type == BLISP_CHIP_BL808
+  ret = blisp_chip_is_bl808_family(device->chip)
             ? prepare_bl808_flash(session, boot_info.sw_usage_0,
                                   has_config ? &config : NULL,
                                   options->allow_default)

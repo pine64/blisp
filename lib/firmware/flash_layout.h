@@ -40,8 +40,9 @@ flash_layout_result_t plan_flash_layout(const struct blisp_chip* chip,
 /** Why an image was refused, worded to follow "Cannot flash <file>: ". */
 const char* describe_flash_layout_result(flash_layout_result_t result);
 
-/** Fills `header` for an image with `code_length` bytes of code. */
+/** Fills `header` for a BL808 or BL606P image with `code_length` code bytes. */
 void build_bl808_boot_header(struct bl808_bootheader_t* header,
+                             enum blisp_chip_type chip,
                              uint32_t code_length);
 
 /** Sets the fields of a zeroed BL60x or BL70x `boot_header`. */

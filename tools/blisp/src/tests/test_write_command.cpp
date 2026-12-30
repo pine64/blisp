@@ -305,7 +305,8 @@ TEST_F(WriteCommand, RejectsFlashConfigForOtherChips) {
               BLISP_ERR_INVALID_CHIP_TYPE);
     EXPECT_EQ(error, "Flash config file " + config +
                          " can't be used: flash config files are only "
-                         "supported for the bl808, not for the bl70x.\n");
+                         "supported for the bl808 and bl606p, not for the "
+                         "bl70x.\n");
     EXPECT_TRUE(chip->port.commands.empty());
   }
 }
@@ -313,8 +314,8 @@ TEST_F(WriteCommand, RejectsFlashConfigForOtherChips) {
 TEST_F(WriteCommand, RejectsConflictingFlashOptions) {
   TemporaryFile file(".bin", "data");
   const std::string expected =
-      "--allow-default-flash-config requires bl808 and cannot be combined "
-      "with --flash-config.\n";
+      "--allow-default-flash-config requires bl808 or bl606p and cannot be "
+      "combined with --flash-config.\n";
   EXPECT_EQ(write("bl808", file.path(),
                   {"--allow-default-flash-config", "--flash-config",
                    kTestConf}),

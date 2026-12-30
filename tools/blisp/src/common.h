@@ -24,7 +24,7 @@ blisp_return_t blisp_common_open_session(struct arg_str* port_name,
 
 /**
  * Prepare the chip with the --flash-config and --allow-default-flash-config
- * options, which are for BL808 only and mutually exclusive.
+ * options, which are for BL808 and BL606P only and mutually exclusive.
  */
 blisp_return_t blisp_common_prepare_session(struct blisp_session* session,
                                             const struct blisp_chip* chip,

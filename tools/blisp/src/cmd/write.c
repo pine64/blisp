@@ -122,7 +122,7 @@ blisp_return_t cmd_write_args_init(void) {
       arg_file1(NULL, NULL, "<input>", "Binary to write");
   cmd_write_argtable[index++] = allow_default =
       arg_lit0(NULL, "allow-default-flash-config",
-               "Allow fallback settings for unknown BL808 flash IDs");
+               "Allow fallback settings for unknown BL808 or BL606P flash IDs");
   cmd_write_argtable[index++] = flash_config =
       arg_file0(NULL, "flash-config", "<conf>",
                 "Bouffalo flash config file, overrides the detected flash");
