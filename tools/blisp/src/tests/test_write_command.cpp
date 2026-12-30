@@ -5,6 +5,7 @@
 #include <map>
 #include <string>
 #include <vector>
+#include "bl60x_bl70x_boot_header.h"
 #include "bl808_boot_header.h"
 #include "fake_serial_port.h"
 #include "firmware_files.h"
@@ -239,6 +240,9 @@ TEST_F(WriteCommand, MovesBl60xAndBl70xImagesBehindHeader) {
     flash.assign(kFlashSize, kOldContents);
     ASSERT_EQ(write(chip, file.path()), BLISP_OK);
     EXPECT_EQ(flash_at(0, 4), (Bytes{'B', 'F', 'N', 'P'}));
+    EXPECT_EQ(
+        flash_at(0, kBl60xBl70xHeaderSize),
+        Bytes(kBl60xBl70xHeader, kBl60xBl70xHeader + kBl60xBl70xHeaderSize));
     EXPECT_EQ(flash_at(0x2000, code.size()), code);
     EXPECT_EQ(erased_ranges(), (Ranges{{0, 175}, {0x2000, 0x2FFF}}));
     EXPECT_EQ(flash[0x3000], kOldContents);

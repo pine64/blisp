@@ -13,7 +13,7 @@
 using Bytes = std::vector<uint8_t>;
 
 static const char kTestConf[] =
-    SOURCE_DIR "/tools/blisp/src/file_parsers/flash_config/tests/test.conf";
+    SOURCE_DIR "/lib/tests/data/test.conf";
 
 // Reference: Flash Cube chips/bl808/efuse_bootheader/flash_para.bin.
 // Use the literal test.conf values for ioMode and clkInvert (offsets 0 and 3)

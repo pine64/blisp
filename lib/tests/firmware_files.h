@@ -9,6 +9,21 @@
 #include <fstream>
 #include <string>
 #include <vector>
+#include "blisp_firmware.h"
+
+// test.dfu suffix values, independently decoded with Python struct.unpack.
+static const struct blisp_dfu_suffix kTestDfuSuffix = {
+    0x0000, 0x162E, 0x1234, 0x011A, 0x21C09131};
+
+inline void expect_dfu_suffix(
+    const struct blisp_dfu_suffix& actual,
+    const struct blisp_dfu_suffix& expected = kTestDfuSuffix) {
+  EXPECT_EQ(actual.bcdDevice, expected.bcdDevice);
+  EXPECT_EQ(actual.idProduct, expected.idProduct);
+  EXPECT_EQ(actual.idVendor, expected.idVendor);
+  EXPECT_EQ(actual.bcdDFU, expected.bcdDFU);
+  EXPECT_EQ(actual.dwCRC, expected.dwCRC);
+}
 
 class TemporaryFile {
  public:

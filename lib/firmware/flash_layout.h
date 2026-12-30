@@ -5,6 +5,7 @@
 #include <blisp_chip.h>
 #include <blisp_struct.h>
 #include <stdint.h>
+#include "error_codes.h"
 #include "parsed_firmware_file.h"
 
 #ifdef __cplusplus
@@ -28,16 +29,6 @@ typedef struct {
   flash_region_t payload;
 } flash_layout_t;
 
-typedef enum {
-  FLASH_LAYOUT_OK = 0,
-  FLASH_LAYOUT_EMPTY,
-  FLASH_LAYOUT_OUT_OF_RANGE,
-  FLASH_LAYOUT_HEADER_WITHOUT_CODE,
-  FLASH_LAYOUT_HEADER_MISPLACED,
-  FLASH_LAYOUT_HEADER_INVALID,
-  FLASH_LAYOUT_HEADER_MISSING,
-} flash_layout_result_t;
-
 /**
  * Resolve flash offsets and select a boot header format if needed.
  * Use `layout` only when the result is FLASH_LAYOUT_OK.
@@ -52,6 +43,9 @@ const char* describe_flash_layout_result(flash_layout_result_t result);
 /** Fills `header` for an image with `code_length` bytes of code. */
 void build_bl808_boot_header(struct bl808_bootheader_t* header,
                              uint32_t code_length);
+
+/** Sets the fields of a zeroed BL60x or BL70x `boot_header`. */
+void fill_up_boot_header(struct bfl_boot_header* boot_header);
 
 #ifdef __cplusplus
 }

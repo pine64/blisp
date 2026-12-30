@@ -19,6 +19,15 @@ typedef enum {
   BLISP_FIRMWARE_DFU = 2,
 } blisp_firmware_format_t;
 
+// USB DFU 1.1, Appendix A: suffix fields decoded into host byte order.
+struct blisp_dfu_suffix {
+  uint16_t bcdDevice;  // Device release in BCD; 0xFFFF matches any release
+  uint16_t idProduct;  // USB product ID; 0xFFFF matches any product
+  uint16_t idVendor;   // USB vendor ID; 0xFFFF matches any vendor
+  uint16_t bcdDFU;     // DFU format/version code; 0x011A identifies DfuSe
+  uint32_t dwCRC;      // Stored CRC-32 of the DFU file, not just its payload
+};
+
 struct blisp_flash_range {
   uint32_t address;       // Byte offset into flash
   uint32_t length_bytes;  // Zero only for an absent range

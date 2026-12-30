@@ -1,9 +1,6 @@
 #ifndef BLISP_S_RC_ERROR_CODES_H_
 #define BLISP_S_RC_ERROR_CODES_H_
 
-// Easy API errors.
-enum blisp_easy_error { BLISP_EASY_ERR_CHECK_IMAGE_FAILED = -101 };
-
 typedef enum {
   BLISP_OK = 0,
   // All error states must be <0.
@@ -38,4 +35,35 @@ typedef enum {
   BLISP_EASY_ERR_TRANSPORT_ERROR = -100,
 
 } blisp_return_t;
+
+// Easy API errors.
+enum blisp_easy_error { BLISP_EASY_ERR_CHECK_IMAGE_FAILED = -101 };
+
+// Firmware file parser errors. Zero indicates success.
+#define PARSED_ERROR_INVALID_FILETYPE -0x1000
+#define PARSED_ERROR_CANT_OPEN_FILE -0x1001
+#define PARSED_ERROR_TOO_BIG -0x1003 /* Input expands to be too big */
+#define PARSED_ERROR_OUT_OF_MEMORY -0x1004
+#define PARSED_ERROR_BAD_DFU -0x1002 /* DFU file provided but not valid */
+// From blisp_dfu_parse_bytes only; dfu_file_parse returns PARSED_ERROR_BAD_DFU.
+#define PARSED_ERROR_BAD_DFU_SUFFIX_LENGTH -0x1005
+
+// Error codes specific to hex parsing
+#define HEX_PARSE_ERROR_INVALID_FORMAT -0x2001
+#define HEX_PARSE_ERROR_CHECKSUM -0x2002
+#define HEX_PARSE_ERROR_UNSUPPORTED_RECORD -0x2003
+#define HEX_PARSE_ERROR_TOO_LARGE -0x2004
+#define HEX_PARSE_ERROR_OUT_OF_MEMORY -1
+
+// Flash-layout planning results use their own nonnegative result type.
+// These are named to match bouffalo tooling
+typedef enum {
+  FLASH_LAYOUT_OK = 0,
+  FLASH_LAYOUT_EMPTY,
+  FLASH_LAYOUT_OUT_OF_RANGE,
+  FLASH_LAYOUT_HEADER_WITHOUT_CODE,
+  FLASH_LAYOUT_HEADER_MISPLACED,
+  FLASH_LAYOUT_HEADER_INVALID,
+  FLASH_LAYOUT_HEADER_MISSING,
+} flash_layout_result_t;
 #endif

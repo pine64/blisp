@@ -19,6 +19,12 @@ int bin_file_parse(const char* file_path_on_disk,
                    uint8_t** payload,
                    size_t* payload_length,
                    size_t* payload_address);
+// As above, for an image in memory, which is copied.
+int blisp_bin_parse_bytes(const uint8_t* data,
+                          size_t size_bytes,
+                          uint8_t** payload,
+                          size_t* payload_length,
+                          size_t* payload_address);
 #ifdef __cplusplus
 };
 #endif

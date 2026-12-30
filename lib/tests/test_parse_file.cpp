@@ -78,6 +78,36 @@ TEST_F(ParseFile, RejectsUnknownExtension) {
   EXPECT_EQ(parse(".elf", "", kBl808FlashMap), PARSED_ERROR_INVALID_FILETYPE);
 }
 
+TEST_F(ParseFile, DfuFileHasSuffixMetadata) {
+  std::ifstream input(SOURCE_DIR "/lib/tests/data/test.dfu", std::ios::binary);
+  const std::string contents((std::istreambuf_iterator<char>(input)), {});
+  ASSERT_EQ(parse(".dfu", contents, kBl60xFlashMap), 0);
+  ASSERT_TRUE(parsed.has_dfu_suffix);
+  expect_dfu_suffix(parsed.dfu_suffix);
+
+}
+
+TEST_F(ParseFile, ClearsDfuMetadataForOtherFormatsAndFailures) {
+  for (const std::string extension : {".bin", ".hex", ".elf", ".dfu"}) {
+    SCOPED_TRACE(extension);
+    parsed.has_dfu_suffix = true;
+    parsed.dfu_suffix = kTestDfuSuffix;
+    const std::string contents = extension == ".hex"
+                                     ? hex_section(0, {1}) + hex_end()
+                                     : "";
+    const int result = parse(extension, contents, kBl60xFlashMap);
+    if (extension == ".bin" || extension == ".hex") {
+      EXPECT_EQ(result, 0);
+    } else {
+      EXPECT_LT(result, 0);
+    }
+    EXPECT_FALSE(parsed.has_dfu_suffix);
+    expect_dfu_suffix(parsed.dfu_suffix, {});
+    free(parsed.payload);
+    parsed.payload = nullptr;
+  }
+}
+
 TEST_F(ParseFile, RejectsCorruptHex) {
   EXPECT_LT(parse(".hex", ":0100000001FF\n", kBl808FlashMap), 0);
 }
