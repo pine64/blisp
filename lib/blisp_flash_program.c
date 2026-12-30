@@ -85,9 +85,11 @@ static blisp_return_t program_block(struct blisp_device* device,
   blisp_return_t ret = BLISP_OK;
   for (int attempt = 1; attempt <= BLISP_BLOCK_MAX_ATTEMPTS; attempt++) {
     if (attempt == 1) {
-      ret = erase_range(device, address, size);
-      // Reported after the erase so that the write is the current stage.
       blisp_update_progress(progress, written_size);
+      ret = erase_range(device, address, size);
+      // The erase reported its own stage, so make the write current again.
+      blisp_report_progress(progress->stage, written_size,
+                            progress->total_bytes);
       if (ret == BLISP_OK) {
         ret = write_range(device, data, address, size, NULL);
       }
