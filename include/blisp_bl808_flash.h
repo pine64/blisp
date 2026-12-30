@@ -5,6 +5,10 @@
 #include <stdint.h>
 #include "blisp.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define BL808_JEDEC_ID_SIZE BLISP_JEDEC_ID_SIZE
 
 struct bl808_spi_flash_cfg_t;
@@ -37,5 +41,9 @@ blisp_return_t bl808_flash_configure(
     const struct bl808_flash_info* info,
     const struct bl808_spi_flash_cfg_t* user_cfg,
     bool allow_default);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif  // BLISP_BL808_FLASH_H

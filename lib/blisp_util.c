@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
-#include <stdarg.h>
+#include <stddef.h>
 #include <stdint.h>
-#include <stdio.h>
 
 #ifdef WIN32
 #  include <windows.h>
@@ -9,25 +8,8 @@
 #  include <time.h>
 #endif
 
+#include "blisp_protocol.h"
 #include "blisp_util.h"
-
-void blisp_dlog(const char* format, ...)
-{
-  fflush(stdout);
-  va_list args;
-  va_start(args, format);
-  vfprintf(stderr, format, args);
-  va_end(args);
-  fputc('\n', stderr);
-}
-
-void blisp_dlog_no_nl(const char* format, ...) {
-  fflush(stdout);
-  va_list args;
-  va_start(args, format);
-  vfprintf(stderr, format, args);
-  va_end(args);
-}
 
 void sleep_ms(int milliseconds) {
 #ifdef WIN32
@@ -37,6 +19,16 @@ void sleep_ms(int milliseconds) {
   ts.tv_sec = milliseconds / 1000;
   ts.tv_nsec = (milliseconds % 1000) * 1000000;
   nanosleep(&ts, NULL);
+#endif
+}
+
+uint64_t blisp_monotonic_ms(void) {
+#ifdef WIN32
+  return GetTickCount64();
+#else
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  return (uint64_t)now.tv_sec * 1000 + (uint64_t)now.tv_nsec / 1000000;
 #endif
 }
 

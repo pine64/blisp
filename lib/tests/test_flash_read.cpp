@@ -358,3 +358,81 @@ TEST_F(FlashRead, RejectsReadAcrossFlashEndBeforeAnyTransfer) {
   EXPECT_TRUE(output_contents().empty());
   EXPECT_TRUE(port.commands.empty());
 }
+
+struct ReceivedBlocks {
+  std::vector<uint32_t> sizes;
+  Bytes contents;
+  size_t max_count = SIZE_MAX;
+};
+
+static bool receive_block(void* user_data, const uint8_t* data, uint32_t size) {
+  ReceivedBlocks& blocks = *static_cast<ReceivedBlocks*>(user_data);
+  blocks.sizes.push_back(size);
+  blocks.contents.insert(blocks.contents.end(), data, data + size);
+  return blocks.sizes.size() < blocks.max_count;
+}
+
+TEST_F(FlashRead, CallbackGetsBlocksInAddressOrder) {
+  constexpr uint32_t kAddress = 0x100;
+  constexpr uint32_t kSize = 2 * kBlockSize + 5;
+  serve_flash(kMaxRequest);
+  ReceivedBlocks blocks;
+  ASSERT_EQ(blisp_easy_flash_read_callback(&device, kAddress, kSize,
+                                           receive_block, &blocks, nullptr),
+            BLISP_OK);
+  EXPECT_EQ(blocks.sizes, (std::vector<uint32_t>{kBlockSize, kBlockSize, 5}));
+  EXPECT_EQ(blocks.contents, flash_contents(kAddress, kSize));
+}
+
+TEST_F(FlashRead, CallbackNeverGetsUnverifiedData) {
+  serve_reads([this](uint32_t address, uint32_t size) {
+    Bytes contents = flash_contents(address, size);
+    if (reads.size() == 1) {
+      contents[0] ^= 0x01;
+    }
+    return ok_response(contents);
+  });
+  ReceivedBlocks blocks;
+  ASSERT_EQ(blisp_easy_flash_read_callback(&device, 0, 16, receive_block,
+                                           &blocks, nullptr),
+            BLISP_OK);
+  EXPECT_EQ(reads.size(), 2u);
+  EXPECT_EQ(blocks.sizes, std::vector<uint32_t>{16});
+  EXPECT_EQ(blocks.contents, flash_contents(0, 16));
+}
+
+TEST_F(FlashRead, CallbackCanStopTheRead) {
+  serve_flash(kMaxRequest);
+  ReceivedBlocks blocks;
+  blocks.max_count = 1;
+  EXPECT_EQ(
+      blisp_easy_flash_read_callback(&device, 0, 3 * kBlockSize, receive_block,
+                                     &blocks, nullptr),
+      static_cast<int32_t>(BLISP_EASY_ERR_TRANSPORT_ERROR));
+  EXPECT_EQ(blocks.sizes.size(), 1u);
+  EXPECT_EQ(reads.size(), kBlockSize / kMaxRequest);
+}
+
+TEST_F(FlashRead, RejectsMissingCallbackAndOutput) {
+  EXPECT_EQ(blisp_easy_flash_read_callback(&device, 0, 16, nullptr, nullptr,
+                                           nullptr),
+            BLISP_ERR_INVALID_COMMAND);
+  EXPECT_EQ(blisp_easy_flash_read(&device, nullptr, 0, 16, nullptr),
+            BLISP_ERR_INVALID_COMMAND);
+  EXPECT_TRUE(port.commands.empty());
+}
+
+TEST_F(FlashRead, StopsWhenTheChipTricklesData) {
+  constexpr uint64_t kReplyMs = 900;
+  uint64_t start_ms = fake_time_ms;
+  serve_reads([](uint32_t address, uint32_t) {
+    fake_time_ms += kReplyMs;
+    return ok_response(flash_contents(address, 1));
+  });
+  EXPECT_EQ(
+      blisp_easy_flash_read(&device, output, 0, kBlockSize, nullptr),
+      BLISP_ERR_TIMEOUT);
+  // One byte per reply would take 16 hours. A retry would double the time.
+  EXPECT_LT(fake_time_ms - start_ms, 60u * 1000);
+  EXPECT_TRUE(output_contents().empty());
+}

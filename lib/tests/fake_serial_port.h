@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <string>
 #include <vector>
 
 extern "C" {
@@ -34,9 +35,32 @@ struct FakeSerialPort {
   // Callbacks return raw response bytes, including status and length.
   std::function<Bytes(const SentCommand&)> on_command;
   std::function<Bytes()> on_handshake;
+  // Called when a read finds too few bytes, to supply more before it times out.
+  std::function<Bytes()> on_starved_read;
+  // Arrives after the flush that follows a UART sync write.
+  Bytes handshake_reply;
+  int open_count = 0;
 
   void queue(const Bytes& bytes) { rx.insert(rx.end(), bytes.begin(), bytes.end()); }
 };
+
+// The port that blisp opens by the name "usb-isp" (FFFF:FFFF) or "uart".
+FakeSerialPort& fake_named_port(const std::string& name);
+
+struct FakeListedPort {
+  std::string name;
+  bool has_description;
+  std::string description;
+  bool has_usb_ids;
+  int usb_vendor_id;
+  int usb_product_id;
+};
+
+// Result of sp_list_ports, which fails by default. Values are enum sp_return.
+extern std::vector<FakeListedPort> fake_listed_ports;
+extern int fake_list_result;
+// Port lists handed out and not yet freed
+extern int fake_open_list_count;
 
 // 'OK' status without a payload
 Bytes ok_response();

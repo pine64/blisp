@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 #include <inttypes.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "blisp_context.h"
 #include "blisp_easy.h"
 #include "blisp_protocol.h"
 #include "blisp_util.h"
@@ -16,14 +18,6 @@
 
 static uint32_t limit_read_size(uint32_t size) {
   return size < FLASH_READ_MAX_BYTES ? size : FLASH_READ_MAX_BYTES;
-}
-
-static void report_progress(blisp_easy_progress_callback callback,
-                            uint32_t current_value,
-                            uint32_t max_value) {
-  if (callback != NULL) {
-    callback(current_value, max_value);
-  }
 }
 
 blisp_return_t blisp_device_flash_read(struct blisp_device* device,
@@ -72,12 +66,21 @@ static blisp_return_t read_block(struct blisp_device* device,
                                  uint32_t address,
                                  uint8_t* block,
                                  uint32_t block_size,
-                                 uint32_t progress,
-                                 uint32_t data_size,
-                                 blisp_easy_progress_callback callback) {
+                                 uint32_t stored_size,
+                                 const struct blisp_progress* progress) {
   uint32_t received_size = 0;
+  uint64_t deadline_ms = blisp_transfer_deadline_ms(device, block_size);
   while (received_size < block_size) {
     uint32_t chunk_address = address + received_size;
+    if (blisp_is_cancelled()) {
+      return BLISP_ERR_CANCELLED;
+    }
+    // A chip that returns a few bytes per request would take hours.
+    if (blisp_is_past_deadline(deadline_ms)) {
+      blisp_dlog("Reading flash at 0x%08" PRIX32 " takes too long",
+                 chunk_address);
+      return BLISP_ERR_TIMEOUT;
+    }
     uint32_t bytes_read;
     blisp_return_t ret =
         blisp_device_flash_read(device, chunk_address, block + received_size,
@@ -94,7 +97,7 @@ static blisp_return_t read_block(struct blisp_device* device,
     }
     // bflb_eflash_loader_cmd_read_flash may shorten the reply.
     received_size += bytes_read;
-    report_progress(callback, progress + received_size, data_size);
+    blisp_update_progress(progress, stored_size + received_size);
   }
   return BLISP_OK;
 }
@@ -104,18 +107,22 @@ static blisp_return_t read_verified_block(
     uint32_t address,
     uint8_t* block,
     uint32_t block_size,
-    uint32_t progress,
-    uint32_t data_size,
-    blisp_easy_progress_callback callback) {
+    uint32_t stored_size,
+    const struct blisp_progress* progress) {
   blisp_return_t ret = BLISP_OK;
   for (int attempt = 1; attempt <= BLISP_BLOCK_MAX_ATTEMPTS; attempt++) {
-    ret = read_block(device, address, block, block_size, progress, data_size,
-                     callback);
+    ret = read_block(device, address, block, block_size, stored_size, progress);
+    if (ret == BLISP_OK) {
+      ret = blisp_check_cancelled();
+    }
     if (ret == BLISP_OK && device->chip->xip_sha256_available) {
       ret = blisp_easy_flash_verify(device, block, address, block_size);
     }
     if (ret == BLISP_OK) {
       return BLISP_OK;
+    }
+    if (!blisp_is_retryable(ret)) {
+      return ret;
     }
     blisp_dlog("Attempt %d/%d to read %" PRIu32
                " bytes of flash at 0x%08" PRIX32 " failed, ret: %d",
@@ -130,12 +137,14 @@ static blisp_return_t read_verified_block(
   return ret;
 }
 
-int32_t blisp_easy_flash_read(struct blisp_device* device,
-                              FILE* output,
-                              uint32_t flash_location,
-                              uint32_t data_size,
-                              blisp_easy_progress_callback progress_callback) {
-  if (!output || blisp_check_flash_range(device, flash_location, data_size)) {
+int32_t blisp_easy_flash_read_callback(
+    struct blisp_device* device,
+    uint32_t flash_location,
+    uint32_t data_size,
+    blisp_data_callback on_data,
+    void* user_data,
+    blisp_easy_progress_callback progress_callback) {
+  if (!on_data || blisp_check_flash_range(device, flash_location, data_size)) {
     return BLISP_ERR_INVALID_COMMAND;
   }
 
@@ -148,7 +157,10 @@ int32_t blisp_easy_flash_read(struct blisp_device* device,
 
   int32_t ret = BLISP_OK;
   uint32_t stored_size = 0;
-  report_progress(progress_callback, 0, data_size);
+  const struct blisp_progress progress = {.callback = progress_callback,
+                                          .stage = BLISP_STAGE_READ,
+                                          .total_bytes = data_size};
+  blisp_update_progress(&progress, 0);
   while (stored_size < data_size) {
     uint32_t address = flash_location + stored_size;
     uint32_t block_size = data_size - stored_size;
@@ -156,11 +168,11 @@ int32_t blisp_easy_flash_read(struct blisp_device* device,
       block_size = BLISP_FLASH_BLOCK_BYTES;
     }
     ret = read_verified_block(device, address, block, block_size, stored_size,
-                              data_size, progress_callback);
+                              &progress);
     if (ret != BLISP_OK) {
       break;
     }
-    if (fwrite(block, 1, block_size, output) != block_size) {
+    if (!on_data(user_data, block, block_size)) {
       blisp_dlog("Failed to store %" PRIu32
                  " bytes read from flash at 0x%08" PRIX32,
                  block_size, address);
@@ -171,4 +183,23 @@ int32_t blisp_easy_flash_read(struct blisp_device* device,
   }
   free(block);
   return ret;
+}
+
+static bool write_to_file(void* user_data,
+                          const uint8_t* data,
+                          uint32_t size_bytes) {
+  return fwrite(data, 1, size_bytes, (FILE*)user_data) == size_bytes;
+}
+
+int32_t blisp_easy_flash_read(struct blisp_device* device,
+                              FILE* output,
+                              uint32_t flash_location,
+                              uint32_t data_size,
+                              blisp_easy_progress_callback progress_callback) {
+  if (!output) {
+    return BLISP_ERR_INVALID_COMMAND;
+  }
+  return blisp_easy_flash_read_callback(device, flash_location, data_size,
+                                        write_to_file, output,
+                                        progress_callback);
 }

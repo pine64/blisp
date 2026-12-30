@@ -9,13 +9,19 @@
 #  include <time.h>
 #endif
 
-void blisp_dlog(const char* format, ...);
+#ifdef __cplusplus
+extern "C" {
+#endif
 
-void blisp_dlog_no_nl(const char* format, ...);
+void blisp_dlog(const char* format, ...);
 
 void sleep_ms(int milliseconds);
 
 uint32_t crc32_calculate(const void *data, size_t data_len);
+
+#ifdef __cplusplus
+}
+#endif
 
 /**
  * * Generated on Mon Jan  9 19:56:36 2023

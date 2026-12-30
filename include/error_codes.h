@@ -1,6 +1,9 @@
 #ifndef BLISP_S_RC_ERROR_CODES_H_
 #define BLISP_S_RC_ERROR_CODES_H_
 
+// Easy API errors.
+enum blisp_easy_error { BLISP_EASY_ERR_CHECK_IMAGE_FAILED = -101 };
+
 typedef enum {
   BLISP_OK = 0,
   // All error states must be <0.
@@ -28,6 +31,11 @@ typedef enum {
   BLISP_ERR_VERIFY_FAILED = -14,     // Flash contents differ from the input
   BLISP_ERR_INVALID_RESPONSE = -15,  // Response was truncated or malformed
   BLISP_ERR_FLASH_CONFIG = -16,      // Unknown flash or invalid geometry
+  BLISP_ERR_CANCELLED = -17,         // The is_cancelled callback returned true
+  BLISP_ERR_TIMEOUT = -18,           // The operation exceeded its deadline
+  BLISP_ERR_INVALID_FILE = -19,      // Malformed or unsuitable firmware image
+  // Input/output transport failed, or the data callback refused a block.
+  BLISP_EASY_ERR_TRANSPORT_ERROR = -100,
 
 } blisp_return_t;
 #endif

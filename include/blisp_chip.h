@@ -5,6 +5,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 enum blisp_chip_type {
   BLISP_CHIP_BL60X,
   BLISP_CHIP_BL70X,
@@ -34,5 +38,9 @@ extern struct blisp_chip blisp_chip_bl61x;
 
 extern struct bl808_bootheader_t bl808_header;
 void fill_crcs(struct bl808_bootheader_t *bh);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif
