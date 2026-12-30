@@ -113,6 +113,8 @@ blisp_return_t blisp_device_flash_xip_sha256(struct blisp_device* device,
  */
 blisp_return_t blisp_device_program_check(struct blisp_device* device);
 // Reset may interrupt the reply. A complete NACK returns BLISP_ERR_CHIP_ERR.
+// On BL808 this first clears a request to stay in the UART boot ROM, and fails
+// without resetting if that is not possible.
 blisp_return_t blisp_device_reset(struct blisp_device* device);
 void blisp_device_close(struct blisp_device* device);
 

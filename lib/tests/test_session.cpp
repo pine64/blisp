@@ -660,6 +660,49 @@ TEST_F(Session, ResetEndsThePreparedState) {
   EXPECT_EQ(blisp_session_reset(session), BLISP_ERR_INVALID_COMMAND);
 }
 
+// Retained bits outside HBN_HAND_OFF_SEL must survive.
+TEST_F(Session, ResetClearsABl808UartBootRequest) {
+  connect_and_prepare(BLISP_CHIP_BL808);
+  chip->hbn_rsv2 = kUartBootRequest | 0x00015234;
+  EXPECT_EQ(blisp_session_reset(session), BLISP_OK);
+  EXPECT_EQ(chip->hbn_rsv2, 0x48015234u);
+  EXPECT_EQ(chip->command_ids(),
+            (Bytes{kMemoryRead, kMemoryWrite, kMemoryRead, kReset}));
+}
+
+TEST_F(Session, ResetKeepsOtherBl808BootSettings) {
+  // No request, flash boot, and UART with a missing or incorrect magic byte.
+  // 0x49 contains every set bit of the SDK's 0x48 flag but is not a match.
+  for (uint32_t value : {0x00000000u, 0x48800000u, 0x00400000u, 0x49400000u}) {
+    connect_and_prepare(BLISP_CHIP_BL808);
+    chip->hbn_rsv2 = value;
+    EXPECT_EQ(blisp_session_reset(session), BLISP_OK);
+    EXPECT_EQ(chip->hbn_rsv2, value);
+    EXPECT_EQ(chip->command_ids(), (Bytes{kMemoryRead, kReset}));
+    close_connection();
+  }
+}
+
+TEST_F(Session, DoesNotResetIntoTheBl808Rom) {
+  connect_and_prepare(BLISP_CHIP_BL808);
+  chip->hbn_rsv2 = kUartBootRequest;
+  chip->on_command = [this](const SentCommand& command, Bytes&) {
+    if (command.id == kMemoryWrite) {
+      chip->hbn_rsv2 = kUartBootRequest;
+    }
+  };
+  EXPECT_EQ(blisp_session_reset(session), BLISP_ERR_VERIFY_FAILED);
+  EXPECT_EQ(chip->count(kReset), 0u);
+
+  chip->on_command = [](const SentCommand& command, Bytes& reply) {
+    if (command.id == kMemoryRead) {
+      reply = fail_response(kChipError);
+    }
+  };
+  EXPECT_EQ(blisp_session_reset(session), BLISP_ERR_CHIP_ERR);
+  EXPECT_EQ(chip->count(kReset), 0u);
+}
+
 TEST_F(Session, ReportsAndClearsTheChipErrorCode) {
   connect_and_prepare(BLISP_CHIP_BL70X);
   EXPECT_EQ(blisp_session_get_error_code(session), 0);

@@ -241,6 +241,7 @@ TEST_F(BlispProtocol, ZeroBaudUsesNominalRateOnlyForNativeUsb) {
 }
 
 TEST_F(BlispProtocol, ResetAcceptsDisconnectButReportsChipErrors) {
+  device = open_fake_device(port, blisp_chip_bl70x);
   EXPECT_EQ(blisp_device_reset(&device), BLISP_OK);
   port.queue(fail_response(0x0103));
   EXPECT_EQ(blisp_device_reset(&device), BLISP_ERR_CHIP_ERR);
