@@ -58,6 +58,16 @@ blisp_return_t blisp_firmware_load(blisp_firmware_format_t format,
                                    const struct blisp_callbacks* callbacks,
                                    struct blisp_firmware** firmware);
 
+/**
+ * Place a generated header at byte offset `address` and the code after it.
+ * `name` is the lower-case Bouffalo partition name. Returns BLISP_OK or
+ * BLISP_ERR_INVALID_COMMAND for missing inputs, an existing header or overflow.
+ * On failure the firmware is unchanged.
+ */
+blisp_return_t blisp_firmware_place_partition(struct blisp_firmware* firmware,
+                                              const char* name,
+                                              uint32_t address);
+
 struct blisp_firmware_layout blisp_firmware_get_layout(
     const struct blisp_firmware* firmware);
 

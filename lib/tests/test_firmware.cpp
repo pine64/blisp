@@ -15,6 +15,7 @@
 extern "C" {
 #include "blisp_context.h"
 #include "blisp_firmware.h"
+#include "blisp_util.h"
 #include "blisp_struct.h"
 }
 
@@ -315,6 +316,41 @@ TEST_F(FirmwareLoad, RejectsEmptyInput) {
     EXPECT_EQ(firmware, nullptr);
     expect_one_error("empty");
   }
+}
+
+// PineVoice partition.toml and the offsets in its factory flash headers.
+TEST_F(FirmwareLoad, PlacesPartitionHeadersWithoutMovingCodeToFlashZero) {
+  const Bytes code = {1, 2, 3, 4};
+  for (auto chip : {BLISP_CHIP_BL606P, BLISP_CHIP_BL808}) {
+    ASSERT_EQ(load(BLISP_FIRMWARE_BIN, code, chip), BLISP_OK);
+    const auto check = [&](const char* name, uint32_t base, uint32_t payload,
+                           uint32_t group) {
+      ASSERT_EQ(blisp_firmware_place_partition(firmware, name, base), BLISP_OK);
+      EXPECT_EQ(blisp_firmware_get_layout(firmware).header.address, base);
+      expect_payload(payload, code);
+      struct bl808_bootheader_t header;
+      memcpy(&header, blisp_firmware_get_header(firmware), sizeof(header));
+      EXPECT_EQ(header.basic_cfg.group_image_offset, group);
+      EXPECT_EQ(header.crc32, crc32_calculate(&header, sizeof(header) - 4));
+    };
+    check("boot2", 0, 0x2000, 0x2000);
+    check("fw", 0x10000, 0x11000, 0x1000);
+    check("mfg", 0x77C000, 0x77D000, 0x77D000);
+    EXPECT_EQ(blisp_firmware_place_partition(firmware, "fw", UINT32_MAX),
+              BLISP_ERR_INVALID_COMMAND);
+    expect_payload(0x77D000, code);
+  }
+  for (auto chip : {BLISP_CHIP_BL60X, BLISP_CHIP_BL70X}) {
+    ASSERT_EQ(load(BLISP_FIRMWARE_BIN, code, chip), BLISP_OK);
+    ASSERT_EQ(blisp_firmware_place_partition(firmware, "fw", 0x10000), BLISP_OK);
+    expect_payload(0x11000, code);
+  }
+  ASSERT_EQ(load(BLISP_FIRMWARE_HEX,
+                 to_bytes(hex_section(0x3000, code) + hex_end()),
+                 BLISP_CHIP_BL70X), BLISP_OK);
+  EXPECT_EQ(blisp_firmware_place_partition(firmware, "fw", 0),
+            BLISP_ERR_INVALID_COMMAND);
+  expect_payload(0x3000, code);
 }
 
 TEST_F(FirmwareLoad, RejectsUnsupportedChips) {

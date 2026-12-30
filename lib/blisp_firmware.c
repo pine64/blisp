@@ -174,6 +174,43 @@ blisp_return_t blisp_firmware_load(blisp_firmware_format_t format,
   return ret;
 }
 
+// bflb-iot-tool 1.10.0 core/bflb_iot_tool.py reserves two sectors for
+// boot2 and one for application headers. FW is relative to its active slot;
+// other BL808 group images use absolute flash offsets.
+#define BOOT2_CODE_OFFSET 0x2000u
+#define PARTITION_CODE_OFFSET 0x1000u
+
+blisp_return_t blisp_firmware_place_partition(struct blisp_firmware* firmware,
+                                              const char* name,
+                                              uint32_t address) {
+  if (!firmware || !name || !*name || !firmware->layout.header.length_bytes) {
+    return BLISP_ERR_INVALID_COMMAND;
+  }
+  bool boot2 = strcmp(name, "boot2") == 0;
+  uint32_t offset = boot2 ? BOOT2_CODE_OFFSET : PARTITION_CODE_OFFSET;
+  struct blisp_flash_range* payload = &firmware->layout.payload;
+  if ((uint64_t)address + offset + payload->length_bytes > (UINT64_C(1) << 32)) {
+    return BLISP_ERR_INVALID_COMMAND;
+  }
+  firmware->layout.header.address = address;
+  payload->address = address + offset;
+  if (blisp_chip_is_bl808_family(find_supported_chip(firmware->chip))) {
+    struct bl808_bootheader_t* header = &firmware->header.bl808;
+    header->basic_cfg.group_image_offset =
+        boot2 || strcmp(name, "fw") == 0 ? offset : payload->address;
+    fill_crcs(header);
+  } else {
+    struct bfl_boot_header* header = &firmware->header.bl60x_bl70x;
+    header->flashoffset = strcmp(name, "mfg") == 0 ? address : offset;
+    header->segment_info.img_length = payload->length_bytes;
+    if (firmware->chip == BLISP_CHIP_BL70X) {
+      // Bit 19 is boot2_enable in bflb-iot-tool libs/bl702/bootheader_cfg_keys.py.
+      header->bootcfg.bval.rsvd19_31 = boot2;
+    }
+  }
+  return BLISP_OK;
+}
+
 struct blisp_firmware_layout blisp_firmware_get_layout(
     const struct blisp_firmware* firmware) {
   return firmware->layout;
