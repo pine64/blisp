@@ -11,6 +11,8 @@
 
 // Keep each request within both rx_buffer and the SDK boot2_isp read limit.
 #define FLASH_READ_MAX_BYTES 4096
+// Requests are not split below one flash page.
+#define FLASH_READ_MIN_RETRY_BYTES 256
 
 // Request payload: u32 start address, u32 length, both little endian.
 #define FLASH_READ_LENGTH_OFFSET 4
@@ -62,6 +64,49 @@ blisp_return_t blisp_device_flash_read(struct blisp_device* device,
   return BLISP_OK;
 }
 
+// Repeats a failed request with half the size, as short replies are less likely
+// to be cut off.
+static blisp_return_t read_chunk(struct blisp_device* device,
+                                 uint32_t address,
+                                 uint8_t* chunk,
+                                 uint32_t max_size,
+                                 uint64_t deadline_ms,
+                                 uint32_t* bytes_read) {
+  uint32_t request_size = limit_read_size(max_size);
+  for (int attempt = 1;; attempt++) {
+    if (blisp_is_cancelled()) {
+      return BLISP_ERR_CANCELLED;
+    }
+    // A chip that returns a few bytes per request would take hours.
+    if (blisp_is_past_deadline(deadline_ms)) {
+      blisp_dlog("Reading flash at 0x%08" PRIX32 " takes too long", address);
+      return BLISP_ERR_TIMEOUT;
+    }
+    blisp_return_t ret = blisp_device_flash_read(device, address, chunk,
+                                                 request_size, bytes_read);
+    if (ret == BLISP_OK && *bytes_read == 0) {
+      blisp_dlog("Chip returned no data");
+      ret = BLISP_ERR_INVALID_RESPONSE;
+    }
+    if (ret == BLISP_OK) {
+      return BLISP_OK;
+    }
+    blisp_dlog("Attempt %d/%d to read %" PRIu32
+               " bytes of flash at 0x%08" PRIX32 " failed, ret: %d",
+               attempt, BLISP_BLOCK_MAX_ATTEMPTS, request_size, address, ret);
+    if (!blisp_is_retryable(ret) || attempt == BLISP_BLOCK_MAX_ATTEMPTS) {
+      return ret;
+    }
+    blisp_return_t recovery = blisp_recover(device);
+    if (recovery != BLISP_OK) {
+      return recovery;
+    }
+    if (request_size > FLASH_READ_MIN_RETRY_BYTES) {
+      request_size /= 2;
+    }
+  }
+}
+
 static blisp_return_t read_block(struct blisp_device* device,
                                  uint32_t address,
                                  uint8_t* block,
@@ -71,29 +116,12 @@ static blisp_return_t read_block(struct blisp_device* device,
   uint32_t received_size = 0;
   uint64_t deadline_ms = blisp_transfer_deadline_ms(device, block_size);
   while (received_size < block_size) {
-    uint32_t chunk_address = address + received_size;
-    if (blisp_is_cancelled()) {
-      return BLISP_ERR_CANCELLED;
-    }
-    // A chip that returns a few bytes per request would take hours.
-    if (blisp_is_past_deadline(deadline_ms)) {
-      blisp_dlog("Reading flash at 0x%08" PRIX32 " takes too long",
-                 chunk_address);
-      return BLISP_ERR_TIMEOUT;
-    }
     uint32_t bytes_read;
     blisp_return_t ret =
-        blisp_device_flash_read(device, chunk_address, block + received_size,
-                                block_size - received_size, &bytes_read);
+        read_chunk(device, address + received_size, block + received_size,
+                   block_size - received_size, deadline_ms, &bytes_read);
     if (ret != BLISP_OK) {
-      blisp_dlog("Failed to read flash at 0x%08" PRIX32 ", ret: %d",
-                 chunk_address, ret);
       return ret;
-    }
-    if (bytes_read == 0) {
-      blisp_dlog("Chip returned no data for the flash at 0x%08" PRIX32,
-                 chunk_address);
-      return BLISP_ERR_INVALID_RESPONSE;
     }
     // bflb_eflash_loader_cmd_read_flash may shorten the reply.
     received_size += bytes_read;
@@ -115,7 +143,11 @@ static blisp_return_t read_verified_block(
     if (ret == BLISP_OK) {
       ret = blisp_check_cancelled();
     }
-    if (ret == BLISP_OK && device->chip->xip_sha256_available) {
+    // read_chunk has already repeated what it could.
+    if (ret != BLISP_OK) {
+      return ret;
+    }
+    if (device->chip->xip_sha256_available) {
       ret = blisp_easy_flash_verify(device, block, address, block_size);
     }
     if (ret == BLISP_OK) {
@@ -124,7 +156,7 @@ static blisp_return_t read_verified_block(
     if (!blisp_is_retryable(ret)) {
       return ret;
     }
-    blisp_dlog("Attempt %d/%d to read %" PRIu32
+    blisp_dlog("Attempt %d/%d to verify %" PRIu32
                " bytes of flash at 0x%08" PRIX32 " failed, ret: %d",
                attempt, BLISP_BLOCK_MAX_ATTEMPTS, block_size, address, ret);
     if (attempt < BLISP_BLOCK_MAX_ATTEMPTS) {

@@ -256,6 +256,37 @@ TEST_F(FlashRead, VerifiesEachBlockOnce) {
   EXPECT_EQ(output_contents(), flash_contents(0x100, kSize));
 }
 
+TEST_F(FlashRead, RepeatsACutOffReplyInSmallerPieces) {
+  constexpr uint32_t kBadAddress = 2 * kMaxRequest;
+  constexpr uint32_t kGoodSize = 1024;
+  serve_reads([](uint32_t address, uint32_t size) {
+    Bytes response = ok_response(flash_contents(address, size));
+    if (address == kBadAddress && size > kGoodSize) {
+      response.resize(response.size() - 512);
+    }
+    return response;
+  });
+  ASSERT_EQ(blisp_easy_flash_read(&device, output, 0, kBlockSize, nullptr),
+            BLISP_OK);
+  EXPECT_EQ(output_contents(), flash_contents(0, kBlockSize));
+  // Earlier data is kept, and later requests have the full size again.
+  expect_request(2, kBadAddress, kMaxRequest);
+  expect_request(3, kBadAddress, kMaxRequest / 2);
+  expect_request(4, kBadAddress, kGoodSize);
+  expect_request(5, kBadAddress + kGoodSize, kMaxRequest);
+}
+
+TEST_F(FlashRead, DoesNotSplitRequestsBelowAPage) {
+  EXPECT_EQ(blisp_easy_flash_read(&device, output, 0, 16, nullptr),
+            BLISP_ERR_NO_RESPONSE);
+  serve_reads([](uint32_t, uint32_t) { return fail_response(0x0103); });
+  EXPECT_EQ(blisp_easy_flash_read(&device, output, 0, 1024, nullptr),
+            BLISP_ERR_CHIP_ERR);
+  ASSERT_EQ(reads.size(), kMaxAttempts);
+  expect_request(3, 0, 256);
+  expect_request(4, 0, 256);
+}
+
 class FlashReadFault
     : public FlashRead,
       public ::testing::WithParamInterface<void (*)(Bytes& response)> {};
