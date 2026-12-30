@@ -1,0 +1,14 @@
+[package]
+name = "blisp-sys"
+version = "0.1.0"
+edition = "2024"
+links = "blisp"
+license = "MIT"
+repository = "https://github.com/pine64/blisp"
+description = "Raw bindings to the statically linked blisp session and firmware APIs"
+# The native source lives above this crate, so use a Git or path dependency.
+publish = false
+
+[build-dependencies]
+cc = "1.2"
+cmake = "0.1.58"

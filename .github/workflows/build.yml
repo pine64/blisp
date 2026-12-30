@@ -143,3 +143,5 @@ jobs:
           cmake --build build --parallel
       - name: Run unit tests
         run: ctest --test-dir build --output-on-failure --no-tests=error -j 4
+      - name: Test Rust bindings
+        run: cargo test --manifest-path rust/blisp-sys/Cargo.toml
