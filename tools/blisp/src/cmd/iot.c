@@ -1,6 +1,7 @@
 #include <argtable3.h>
-#include <blisp_easy.h>
+#include <blisp_session.h>
 #include <inttypes.h>
+#include <stdio.h>
 #include <stdlib.h>
 
 #include "../cmd.h"
@@ -18,10 +19,33 @@ static struct arg_lit* allow_default;
 static struct arg_end* end;
 static void* cmd_iot_argtable[11];
 
-static blisp_return_t run_iot(void) {
-  struct blisp_device device;
-  blisp_return_t ret;
+static blisp_return_t write_data(struct blisp_session* session,
+                                 const uint8_t* data,
+                                 uint32_t data_size,
+                                 uint32_t flash_location) {
+  bool verified = false;
+  blisp_return_t ret =
+      blisp_session_write(session, flash_location, data, data_size, &verified);
+  if (ret != BLISP_OK) {
+    fprintf(stderr,
+            "Failed to write %" PRIu32
+            " bytes of \"%s\" to flash at 0x%08" PRIx32 ", ret: %d\n",
+            data_size, single_download->filename[0], flash_location, ret);
+    return ret;
+  }
+  puts(verified ? "Verify OK!" : "Program OK!");
 
+  if (reset->count > 0) {
+    ret = blisp_session_reset(session);
+    if (ret != BLISP_OK) {
+      return ret;
+    }
+  }
+  printf("Download complete!\n");
+  return BLISP_OK;
+}
+
+static blisp_return_t run_iot(void) {
   uint32_t baud = DEFAULT_BAUDRATE;
   if (baudrate->count == 1) {
     if (*baudrate->ival < 0) {
@@ -58,55 +82,25 @@ static blisp_return_t run_iot(void) {
     data_size = (uint32_t)length;
   }
 
-  ret = blisp_common_init_device(&device, port_name, chip_type, baud);
+  const struct blisp_chip* chip;
+  struct blisp_session* session;
+  blisp_return_t ret =
+      blisp_common_open_session(port_name, chip_type, baud, &chip, &session);
   if (ret != BLISP_OK) {
     free(data);
     return ret;
   }
-  ret = blisp_common_prepare_flash(
-      &device, flash_config->count == 1 ? flash_config->filename[0] : NULL,
-      allow_default->count != 0);
+  ret =
+      blisp_common_prepare_session(session, chip, flash_config, allow_default);
   if (ret != BLISP_OK) {
     fprintf(stderr, "Failed to initialize device, ret: %d\n", ret);
-    goto done;
+  } else if (chiperase->count) {
+    ret = blisp_session_erase_chip(session);
+  } else {
+    ret = write_data(session, data, data_size, flash_location);
   }
-
-  if (chiperase->count) {
-    printf("Performing a chip erase, this might take a while...\n");
-    ret = blisp_device_chip_erase(&device);
-    if (ret == BLISP_OK) {
-      printf("Erase complete!\n");
-    } else {
-      fprintf(stderr, "Failed to erase, ret: %d\n", ret);
-    }
-    goto done;
-  }
-
-  printf("Writing the data...\n");
-  ret = blisp_easy_flash_program(&device, data, flash_location, data_size,
-                                 blisp_common_progress_callback);
-  if (ret != BLISP_OK) {
-    fprintf(stderr,
-            "Failed to write %" PRIu32
-            " bytes of \"%s\" to flash at 0x%08" PRIx32 ", ret: %d\n",
-            data_size, single_download->filename[0], flash_location, ret);
-    goto done;
-  }
-  puts(device.chip->xip_sha256_available ? "Verify OK!" : "Program OK!");
-
-  if (reset->count > 0) {
-    printf("Resetting the chip.\n");
-    ret = blisp_device_reset(&device);
-    if (ret != BLISP_OK) {
-      fprintf(stderr, "Failed to reset chip, ret: %d\n", ret);
-      goto done;
-    }
-  }
-  printf("Download complete!\n");
-
-done:
   free(data);
-  blisp_device_close(&device);
+  blisp_session_close(session);
 
   return ret;
 }

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 #include <gtest/gtest.h>
 #include <cstdlib>
+#include <memory>
 #include "firmware_files.h"
+#include "firmware_image.h"
 #include "parse_file.h"
 
 static constexpr uint32_t kBl60xFlashMap = 0x23000000;
@@ -78,13 +80,27 @@ TEST_F(ParseFile, RejectsUnknownExtension) {
   EXPECT_EQ(parse(".elf", "", kBl808FlashMap), PARSED_ERROR_INVALID_FILETYPE);
 }
 
-TEST_F(ParseFile, DfuFileHasSuffixMetadata) {
+TEST_F(ParseFile, RejectsCorruptHex) {
+  EXPECT_LT(parse(".hex", ":0100000001FF\n", kBl808FlashMap), 0);
+}
+
+TEST_F(ParseFile, DfuFileMetadataReachesFirmware) {
   std::ifstream input(SOURCE_DIR "/lib/tests/data/test.dfu", std::ios::binary);
   const std::string contents((std::istreambuf_iterator<char>(input)), {});
   ASSERT_EQ(parse(".dfu", contents, kBl60xFlashMap), 0);
   ASSERT_TRUE(parsed.has_dfu_suffix);
   expect_dfu_suffix(parsed.dfu_suffix);
 
+  struct blisp_firmware* created = nullptr;
+  flash_layout_result_t result;
+  ASSERT_EQ(blisp_firmware_create(&blisp_chip_bl70x, &parsed, &result, &created),
+            BLISP_OK);
+  std::unique_ptr<struct blisp_firmware, decltype(&blisp_firmware_free)> firmware(
+      created, blisp_firmware_free);
+  EXPECT_EQ(parsed.payload, nullptr);
+  const auto* suffix = blisp_firmware_get_dfu_suffix(firmware.get());
+  ASSERT_NE(suffix, nullptr);
+  expect_dfu_suffix(*suffix);
 }
 
 TEST_F(ParseFile, ClearsDfuMetadataForOtherFormatsAndFailures) {
@@ -108,6 +124,15 @@ TEST_F(ParseFile, ClearsDfuMetadataForOtherFormatsAndFailures) {
   }
 }
 
-TEST_F(ParseFile, RejectsCorruptHex) {
-  EXPECT_LT(parse(".hex", ":0100000001FF\n", kBl808FlashMap), 0);
+TEST(FileContents, EnforcesInclusiveLimitAndClearsOutputOnFailure) {
+  TemporaryFile file(".bin", "abc");
+  uint8_t sentinel = 0;
+  uint8_t* data = &sentinel;
+  EXPECT_EQ(get_file_contents_bounded(file.path().c_str(), &data, 2),
+            PARSED_ERROR_TOO_BIG);
+  EXPECT_EQ(data, nullptr);
+  ASSERT_EQ(get_file_contents_bounded(file.path().c_str(), &data, 3), 3);
+  ASSERT_NE(data, nullptr);
+  EXPECT_EQ(data[2], 'c');
+  std::free(data);
 }
