@@ -45,6 +45,7 @@ TEST(PublicHeaders, LegacyApisLinkAfterSessionHeader) {
   struct blisp_device device = {};
   ASSERT_EQ(blisp_device_init(&device, &blisp_chip_bl70x), BLISP_OK);
   EXPECT_EQ(device.chip, &blisp_chip_bl70x);
+  EXPECT_EQ(blisp_firmware_get_dfu_suffix(nullptr), nullptr);
 
   uint8_t data[] = {0x12, 0x34};
   struct blisp_easy_transport transport =

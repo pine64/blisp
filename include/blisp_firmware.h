@@ -69,6 +69,13 @@ const uint8_t* blisp_firmware_get_payload(
 enum blisp_chip_type blisp_firmware_get_chip(
     const struct blisp_firmware* firmware);
 
+/**
+ * Return the parsed DFU suffix, or NULL for a non-DFU image or NULL firmware.
+ * The result is read-only and remains valid until blisp_firmware_free.
+ */
+const struct blisp_dfu_suffix* blisp_firmware_get_dfu_suffix(
+    const struct blisp_firmware* firmware);
+
 // Accepts NULL.
 void blisp_firmware_free(struct blisp_firmware* firmware);
 
